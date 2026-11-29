@@ -285,3 +285,69 @@ export const logMaps = (q: Quality): MapSet =>
       return grain * 0.3 - (crack < 1 ? 0.5 : 0);
     }),
   );
+
+/** Baled straw: fibres along U in tight, pale-gold layers with darker gaps (round bales wrap it around, square bales show its cut ends). */
+export const strawMaps = (q: Quality): MapSet =>
+  memo(`straw:${q}`, () =>
+    paint(sizeFor(q, 256), 3, (u, v, out) => {
+      const fibre = vnoise(u * 12, v * 180, 12, 81) * 0.6 + vnoise(u * 30, v * 90, 30, 82) * 0.4;
+      const layer = fbm(u * 3, v * 14, 3, 3, 83);
+      const gap = smooth(0.15, 0.4, fibre);
+      const c = mix([120, 92, 46], [222, 190, 120], gap * (0.6 + 0.4 * layer));
+      out[0] = c[0];
+      out[1] = c[1];
+      out[2] = c[2];
+      return fibre * 0.7 + layer * 0.3;
+    }),
+  );
+
+/** Corrugated sheet metal: ribs across V (8 per tile), galvanised mottling and runs of weathering down the ribs (neutral; tinted by the material). */
+export const corrugatedMaps = (q: Quality): MapSet =>
+  memo(`corrugated:${q}`, () =>
+    paint(sizeFor(q, 256), 4, (u, v, out) => {
+      const rib = Math.sin(v * 8 * Math.PI * 2);
+      const mottle = fbm(u * 4, v * 4, 4, 4, 91);
+      const runs = vnoise(u * 60, v * 3, 60, 92);
+      const k = (150 + rib * 22 + (mottle - 0.5) * 50) * (0.85 + 0.15 * runs);
+      out[0] = k;
+      out[1] = k * 0.99;
+      out[2] = k * 0.97;
+      return rib * 0.5;
+    }),
+  );
+
+/** Wind-rippled dry beach sand: fine grain over soft ripples and scattered shell grit. */
+export const beachSandMaps = (q: Quality): MapSet =>
+  memo(`beachSand:${q}`, () => {
+    const S = sizeFor(q, 256);
+    return paint(S, 2.5, (u, v, out) => {
+      const warp = fbm(u * 3, v * 3, 3, 3, 101) * 2;
+      const ripple = Math.sin((v * 9 + warp) * Math.PI * 2) * 0.5 + 0.5;
+      const grain = hash(Math.floor(u * S), Math.floor(v * S), 102);
+      const tone = fbm(u * 5, v * 5, 5, 4, 103);
+      const shell = grain > 0.985 ? 1 : 0;
+      const c = mix([196, 172, 132], [232, 214, 178], tone * 0.7 + grain * 0.3).map((x) => x * (0.92 + ripple * 0.08));
+      out[0] = shell ? 240 : c[0];
+      out[1] = shell ? 232 : c[1];
+      out[2] = shell ? 220 : c[2];
+      return ripple * 0.6 + grain * 0.15;
+    });
+  });
+
+/** Awning canvas: `n` vertical stripes alternating between two colours, with soft folds. */
+export const awningTexture = (a: string, b: string, n = 8): THREE.Texture =>
+  memo(`awning:${a}:${b}:${n}`, () => {
+    const W = 256, H = 64;
+    const c = makeCanvas(W, H);
+    const g = c.getContext('2d')!;
+    for (let i = 0; i < n; i++) {
+      g.fillStyle = i % 2 ? b : a;
+      g.fillRect((i * W) / n, 0, W / n + 1, H);
+    }
+    const shade = g.createLinearGradient(0, 0, 0, H);
+    shade.addColorStop(0, 'rgba(0,0,0,0.12)');
+    shade.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = shade;
+    g.fillRect(0, 0, W, H);
+    return canvasTex(c, true);
+  });

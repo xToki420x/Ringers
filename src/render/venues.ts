@@ -6,7 +6,7 @@ import type { GrassStyle } from './lawn';
  * props. The court itself (pits, boxes, stakes, foul lines) never changes.
  */
 
-export type VenueId = 'championship' | 'backyard' | 'park' | 'lakeside';
+export type VenueId = 'championship' | 'backyard' | 'park' | 'lakeside' | 'fairgrounds' | 'beach' | 'ranch';
 
 export interface VenueInfo {
   id: VenueId;
@@ -51,6 +51,30 @@ export const VENUES: Record<VenueId, VenueInfo> = {
     courts: 2,
     grass: 'meadow',
     audience: 0.15,
+  },
+  fairgrounds: {
+    id: 'fairgrounds',
+    name: 'County Fairgrounds',
+    blurb: 'Three courts at the county fair: red barns, hay bales, bunting, bleachers and the Ferris wheel.',
+    courts: 3,
+    grass: 'park',
+    audience: 0.5,
+  },
+  beach: {
+    id: 'beach',
+    name: 'Boardwalk Beach',
+    blurb: 'Two courts on the grass by the boardwalk, with the sand, the surf and the pier beyond.',
+    courts: 2,
+    grass: 'park',
+    audience: 0.25,
+  },
+  ranch: {
+    id: 'ranch',
+    name: 'High Desert Ranch',
+    blurb: 'One dusty court by the corral: split-rail fences, a barn, a windmill and red-rock mesas.',
+    courts: 1,
+    grass: 'dry',
+    audience: 0.1,
   },
 };
 

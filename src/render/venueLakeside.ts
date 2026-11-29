@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { picnicTable, place, windowUnit } from './props';
-import type { Lighting } from './environment';
 import { fbm } from './textures';
 import { barkMaps } from './treeTextures';
 import { Forest, type TreePlacement } from './trees';
 import { Batch, beam, box, buildGround, contactShadows, gableRoof, mapped, propMaterial, ribbon, rng, rod, type VenueContext, type VenueScene } from './venueKit';
-import { edgeFade, glowTexture, gravelMaps, logMaps, plankMaps, shingleMaps, waterNormal } from './venueTextures';
+import { edgeFade, glowTexture, gravelMaps, logMaps, plankMaps, shingleMaps } from './venueTextures';
+import { rippleWater, type Water } from './venueWater';
 
 /**
  * A lakeside campground: two courts in a meadow clearing ringed by pines,
@@ -274,15 +274,8 @@ function campfire(b: Batch, m: Mats) {
   }
 }
 
-/**
- * The lake: a pebbly, feathered shore and a rippling surface. Instead of
- * reflecting the shared sky probe (built for polished steel, with bright
- * cloud banks), the water reflects its own surroundings: the dark wooded
- * hills along the horizon and the sky above them in the current light,
- * by Fresnel, with the sun's glints on the ripples. It turns clear in the
- * shallows so the shore shows through.
- */
-function lake(group: THREE.Group, q: VenueContext['q']): { update(time: number): void; setLighting(L: Lighting): void } {
+/** The lake: a pebbly, feathered shore and rippling water that mirrors the wooded hills. */
+function lake(group: THREE.Group, q: VenueContext['q']): Water {
   const shore: [number, number][] = [];
   for (let i = 0; i <= 96; i++) {
     const a = (i / 96) * Math.PI * 2;
@@ -297,74 +290,13 @@ function lake(group: THREE.Group, q: VenueContext['q']): { update(time: number):
     new THREE.MeshStandardMaterial({ map: beachMap, color: 0x8a7a62, roughness: 1, alphaMap: edgeFade(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }),
   );
   group.add(beach);
-  const geo = new THREE.CircleGeometry(1, 96).rotateX(-Math.PI / 2).scale(LAKE.rx, 1, LAKE.rz).translate(LAKE.x, 0.05, LAKE.z);
-  const p = geo.getAttribute('position'), uv = geo.getAttribute('uv');
-  for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / 16, p.getZ(i) / 16);
-  const ripples = waterNormal(q);
-  const uniforms = {
-    uSky: { value: new THREE.Color() },
-    uHorizon: { value: new THREE.Color() },
-    uHills: { value: new THREE.Color() },
-    uLake: { value: new THREE.Vector4(LAKE.x, LAKE.z, 1 / LAKE.rx, 1 / LAKE.rz) },
-    uDrift: { value: new THREE.Vector2() },
-  };
-  const mat = new THREE.MeshStandardMaterial({
+  const water = rippleWater(new THREE.CircleGeometry(1, 96).rotateX(-Math.PI / 2).scale(LAKE.rx, 1, LAKE.rz).translate(LAKE.x, 0.05, LAKE.z), q, {
     color: 0x0c2025,
-    roughness: 0.12,
-    metalness: 0,
-    normalMap: ripples,
-    normalScale: new THREE.Vector2(0.16, 0.16),
-    transparent: true,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -4,
+    shore: `smoothstep(0.955, 0.998, length((p - vec2(${LAKE.x.toFixed(2)}, ${LAKE.z.toFixed(2)})) * vec2(${(1 / LAKE.rx).toFixed(6)}, ${(1 / LAKE.rz).toFixed(6)})))`,
+    farShore: 0x1f2d22,
   });
-  mat.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, uniforms);
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vLakeXZ;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLakeXZ = (modelMatrix * vec4(transformed, 1.0)).xz;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vLakeXZ;\nuniform vec3 uSky, uHorizon, uHills;\nuniform vec4 uLake;\nuniform vec2 uDrift;')
-      // Three drifting, rotated scales of the same ripples, so the pattern never visibly repeats.
-      .replace(
-        '#include <normal_fragment_maps>',
-        THREE.ShaderChunk.normal_fragment_maps.replace(
-          'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;',
-          'vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;\nvec3 mapN2 = texture2D( normalMap, vNormalMapUv * 0.43 + uDrift ).xyz * 2.0 - 1.0;\nvec3 mapN3 = texture2D( normalMap, mat2( 0.8, 0.6, -0.6, 0.8 ) * vNormalMapUv * 0.19 - uDrift * 0.7 ).xyz * 2.0 - 1.0;\nmapN = vec3( ( mapN.xy * 0.55 + mapN2.xy * 0.35 + mapN3.xy * 0.3 ) / ( 1.0 + length( vViewPosition ) * 0.03 ), max( mapN.z, 0.2 ) );',
-        ),
-      )
-      // The shared sky probe is replaced by the reflection below (scene.environment ignores envMapIntensity).
-      .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\nradiance = vec3(0.0);')
-      .replace(
-        '#include <opaque_fragment>',
-        `{
-          vec3 toEye = normalize(vViewPosition);
-          vec3 r = inverseTransformDirection(reflect(-toEye, normal), viewMatrix);
-          vec3 refl = mix(uHills, mix(uHorizon, uSky, smoothstep(0.15, 0.7, r.y)), smoothstep(0.05, 0.2, r.y));
-          float fres = 0.03 + 0.97 * pow(1.0 - clamp(dot(normal, toEye), 0.0, 1.0), 5.0);
-          outgoingLight = mix(outgoingLight, refl, fres);
-          float shore = length((vLakeXZ - uLake.xy) * uLake.zw);
-          diffuseColor.a = mix(0.97, 0.35, smoothstep(0.955, 0.998, shore));
-        }
-        #include <opaque_fragment>`,
-      );
-  };
-  const water = new THREE.Mesh(geo, mat);
-  water.receiveShadow = true;
-  group.add(water);
-  const hillTone = new THREE.Color(0x1f2d22);
-  return {
-    update(time) {
-      ripples.offset.set(time * 0.01, time * 0.006);
-      uniforms.uDrift.value.set(-time * 0.004, time * 0.0025);
-    },
-    setLighting(L) {
-      uniforms.uHorizon.value.copy(L.fog);
-      uniforms.uSky.value.copy(L.hemiSky).multiplyScalar(L.night ? 0.25 : 0.85);
-      uniforms.uHills.value.copy(hillTone).lerp(L.fog, 0.2).multiplyScalar(L.night ? 0.25 : 1);
-    },
-  };
+  group.add(water.mesh);
+  return water;
 }
 
 /** Forested hills on every horizon: a jagged canopy ring that fades into the haze. */

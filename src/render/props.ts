@@ -4,7 +4,8 @@ import { beam, box, catenary, rod } from './venueKit';
 
 /**
  * Furniture and fittings shared by the venues: picnic tables, benches,
- * windows, trash cans, lamp posts and string lights. Each builder returns
+ * windows, trash cans, lamp posts, string lights, bunting, hay bales and
+ * fences. Each builder returns
  * geometry in its own local frame, split by the material it wants, for
  * the venue to `place` and batch.
  */
@@ -144,6 +145,123 @@ export class StringLights {
     if (night) this.bulbMat.color.setRGB(7, 4.6, 2.2);
     else this.bulbMat.color.set(0xd9d2c4);
     this.glow.visible = night;
+  }
+}
+
+/** Round hay bale lying on its side (axis along x): straw wrapped around, cut-face rings at the ends. */
+export function roundBale(r = 0.75, len = 1.2): THREE.BufferGeometry[] {
+  const side = new THREE.CylinderGeometry(r, r, len, 20, 1, true).rotateZ(Math.PI / 2);
+  const uv = side.getAttribute('uv');
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getY(i) * len * 0.8, uv.getX(i) * 4);
+  const ends = [-1, 1].map((s) => new THREE.CircleGeometry(r * 0.98, 20).rotateY((s * Math.PI) / 2).translate((s * len) / 2, 0, 0));
+  return [side, ...ends].map((g) => g.translate(0, r * 0.96, 0));
+}
+
+/** Small square bale (0.9 × 0.45 × 0.36 m) with two twine bands, sitting on the ground. */
+export function squareBale(): { straw: THREE.BufferGeometry[]; twine: THREE.BufferGeometry[] } {
+  const w = 0.9, d = 0.45, h = 0.36;
+  const twine = [-0.22, 0.22].map((x) => box(0.012, h + 0.006, d + 0.006, x, h / 2, 0));
+  return { straw: [box(w, h, d, 0, h / 2, 0)], twine };
+}
+
+/**
+ * Painted three-board fence from (ax, az) to (bx, bz): square posts every
+ * ~2.4 m, boards on one face, `h` tall.
+ */
+export function boardFence(ax: number, az: number, bx: number, bz: number, h = 1.25, boards = 3): THREE.BufferGeometry[] {
+  const len = Math.hypot(bx - ax, bz - az);
+  const rot = -Math.atan2(bz - az, bx - ax);
+  const n = Math.max(1, Math.round(len / 2.4));
+  const out: THREE.BufferGeometry[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    out.push(box(0.11, h + 0.08, 0.11, ax + (bx - ax) * t, (h + 0.08) / 2, az + (bz - az) * t, rot));
+  }
+  const cx = (ax + bx) / 2, cz = (az + bz) / 2;
+  for (let k = 0; k < boards; k++) {
+    const y = h - 0.08 - (k * (h - 0.35)) / Math.max(1, boards - 1);
+    out.push(box(len + 0.06, 0.14, 0.025, 0, 0, 0).translate(0, 0, 0.07).rotateY(rot).translate(cx, y, cz));
+  }
+  return out;
+}
+
+/**
+ * Split-rail fence from (ax, az) to (bx, bz): rough round posts every ~3 m
+ * with `rails` hand-split rails let through them, each a little crooked.
+ */
+export function splitRailFence(ax: number, az: number, bx: number, bz: number, seed: number, rails = 3): THREE.BufferGeometry[] {
+  let s = seed * 9301 + 49297;
+  const r = () => ((s = (s * 9301 + 49297) % 233280) / 233280);
+  const len = Math.hypot(bx - ax, bz - az);
+  const n = Math.max(1, Math.round(len / 3));
+  const out: THREE.BufferGeometry[] = [];
+  const at = (t: number, y: number, side = 0) => V(ax + (bx - ax) * t + side * (az - bz) / len, y, az + (bz - az) * t + side * (bx - ax) / len);
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const p = at(t, 0);
+    out.push(new THREE.CylinderGeometry(0.075, 0.09, 1.45, 7).rotateY(r() * 3).translate(p.x + (r() - 0.5) * 0.04, 0.72, p.z + (r() - 0.5) * 0.04));
+  }
+  for (let i = 0; i < n; i++)
+    for (let k = 0; k < rails; k++) {
+      const y = 0.38 + (k * 0.82) / Math.max(1, rails - 1);
+      const a = at(i / n - 0.02, y + (r() - 0.5) * 0.06, (r() - 0.5) * 0.04), b = at((i + 1) / n + 0.02, y + (r() - 0.5) * 0.06, (r() - 0.5) * 0.04);
+      // Split rails are roughly triangular in section, turned a little at random.
+      out.push(rod(a, b, 0.055, 3));
+    }
+  return out;
+}
+
+/**
+ * Strings of pennant bunting hung between points: a thin cord with
+ * triangular flags in rotating colours that flutter in the breeze (all in
+ * one mesh; a vertex shader swings each flag's tip).
+ */
+export class Bunting {
+  readonly object = new THREE.Group();
+  private readonly time = { value: 0 };
+
+  constructor(strands: { a: THREE.Vector3; b: THREE.Vector3; sag: number }[], colors: number[], cordMat: THREE.Material, spacing = 0.42) {
+    const cords: THREE.BufferGeometry[] = [];
+    const pos: number[] = [], nrm: number[] = [], col: number[] = [], flutter: number[] = [];
+    const c = new THREE.Color();
+    let k = 0;
+    for (const { a, b, sag } of strands) {
+      const n = Math.max(2, Math.round(a.distanceTo(b) / spacing));
+      const pts = catenary(a, b, sag, n * 2);
+      cords.push(...wire(pts, 0.005));
+      const side = V(b.z - a.z, 0, a.x - b.x).normalize();
+      for (let i = 0; i < n; i++) {
+        const p0 = pts[i * 2], p1 = pts[i * 2 + 1].clone().lerp(pts[i * 2 + 2], 0.6);
+        const tip = p0.clone().lerp(p1, 0.5).setY((p0.y + p1.y) / 2 - 0.3);
+        c.setHex(colors[k++ % colors.length]);
+        const phase = k * 1.7;
+        for (const [p, f] of [[p0, 0], [p1, 0], [tip, 1]] as const) {
+          pos.push(p.x, p.y, p.z);
+          nrm.push(side.x, side.y, side.z);
+          col.push(c.r, c.g, c.b);
+          flutter.push(f, phase);
+        }
+      }
+    }
+    this.object.add(new THREE.Mesh(mergeGeometries(cords.map((g) => g.toNonIndexed()))!, cordMat));
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setAttribute('flutter', new THREE.Float32BufferAttribute(flutter, 2));
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, side: THREE.DoubleSide });
+    mat.onBeforeCompile = (sh) => {
+      sh.uniforms.uTime = this.time;
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute vec2 flutter;\nuniform float uTime;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed += objectNormal * flutter.x * (0.06 * sin(uTime * 3.1 + flutter.y) + 0.03 * sin(uTime * 7.3 + flutter.y * 2.3));');
+    };
+    mat.customProgramCacheKey = () => 'bunting';
+    this.object.add(new THREE.Mesh(g, mat));
+  }
+
+  update(time: number) {
+    this.time.value = time;
   }
 }
 

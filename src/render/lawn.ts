@@ -7,11 +7,12 @@ import type { MapSet, Quality } from './textures';
 
 /**
  * The ground around the courts. Each venue picks a grass style: a striped,
- * manicured championship lawn, a homeowner's backyard, a public park, or a
- * natural lakeside meadow.
+ * manicured championship lawn, a homeowner's backyard, a public park, a
+ * natural lakeside meadow, or the sparse, sun-cured bunchgrass of a dusty
+ * high-desert yard.
  */
 
-export type GrassStyle = 'manicured' | 'backyard' | 'park' | 'meadow';
+export type GrassStyle = 'manicured' | 'backyard' | 'park' | 'meadow' | 'dry';
 
 export interface LawnOptions {
   style: GrassStyle;
