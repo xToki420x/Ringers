@@ -189,7 +189,7 @@ function pathDistance(x: number, z: number): number {
 function dirtParams(q: VenueContext['q']): THREE.MeshStandardMaterialParameters {
   const gravel = gravelMaps(q);
   const map = gravel.map.clone();
-  map.repeat.set(0.45, 1);
+  map.repeat.set(0.8, 2.7);
   map.needsUpdate = true;
   return { map, color: 0x9a7a5a, roughness: 1, alphaMap: edgeFade(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 };
 }
