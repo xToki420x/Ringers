@@ -65,6 +65,8 @@ export interface ThrowMsg {
   /** Throw number within the match (0, 1, 2 …). */
   n: number;
   err: DeliveryError;
+  /** The wind the pitcher's game flew this throw in, world (x, z) m/s (absent from older clients: derived from the match id). */
+  wind?: [number, number];
 }
 
 /** Where every shoe came to rest after throw `n`, from the pitcher's own simulation. */

@@ -31,6 +31,11 @@ export interface TreePlacement {
 /** Wind shared by every forest: time, and direction × strength in the ground plane. */
 const WIND = { uTime: { value: 0 }, uWind: { value: new THREE.Vector3(0.8, 0, 0.6) } };
 
+/** Point every forest's wind (direction × strength; length 1 is the gentle default). */
+export function setTreeWind(x: number, z: number) {
+  WIND.uWind.value.set(x, 0, z);
+}
+
 /**
  * Vertex wind: the whole tree leans slowly (more with height), limbs sway by
  * their `bend` with a phase shared down each limb, and leaf sprays flutter.

@@ -48,6 +48,27 @@ export function lightingFor(t: TimeOfDay): Lighting {
   }
 }
 
+/**
+ * Rain cloud: a flat grey sky, a weak diffuse sun, brighter sky fill and
+ * thick grey fog. `k` runs from 0 (clear) to 1 (full overcast).
+ */
+export function overcastLighting(L: Lighting, k: number): Lighting {
+  if (k <= 0) return L;
+  const grey = L.night ? new THREE.Color(0.05, 0.06, 0.08) : new THREE.Color(0.55, 0.58, 0.62).multiplyScalar(L.sunDir.y < 0.2 ? 0.7 : 1);
+  return {
+    ...L,
+    sunColor: L.sunColor.clone().lerp(new THREE.Color(0.86, 0.89, 0.94), k),
+    sunIntensity: L.night ? L.sunIntensity * (1 - 0.15 * k) : L.sunIntensity * (1 - 0.8 * k),
+    hemiSky: L.hemiSky.clone().lerp(new THREE.Color(0.66, 0.7, 0.76), k * (L.night ? 0.3 : 1)),
+    hemiIntensity: L.hemiIntensity * (1 + (L.night ? 0 : 0.3) * k),
+    exposure: L.exposure * (1 - 0.1 * k),
+    fog: L.fog.clone().lerp(grey, k),
+    fogDensity: L.fogDensity * (1 + 1.3 * k),
+    turbidity: L.turbidity + (10 - L.turbidity) * k,
+    rayleigh: L.rayleigh + (0.5 - L.rayleigh) * k,
+  };
+}
+
 const BUILDERS: Record<VenueId, (ctx: VenueContext) => VenueScene> = {
   championship: buildChampionship,
   backyard: buildBackyard,
@@ -65,6 +86,10 @@ export class Environment {
   readonly sky: Sky;
   private stars: THREE.Points;
   private nightDome: THREE.Mesh;
+  /** Low grey cloud deck shown instead of the clear sky in the rain. */
+  readonly cloudDome: THREE.Mesh;
+  /** 0 clear … 1 rain overcast (applies at the next `apply`). */
+  overcast = 0;
   private venues = new Map<VenueId, VenueScene>();
   private current: VenueScene | null = null;
   venue: VenueId | null = null;
@@ -98,6 +123,20 @@ export class Environment {
     domeGeo.setAttribute('color', new THREE.Float32BufferAttribute(domeCols, 3));
     this.nightDome = new THREE.Mesh(domeGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false }));
     this.group.add(this.nightDome);
+    const cloudGeo = new THREE.SphereGeometry(870, 32, 16);
+    const cloudCols: number[] = [];
+    const cp = cloudGeo.getAttribute('position');
+    for (let i = 0; i < cp.count; i++) {
+      // Lighter toward the horizon, heavier overhead, with slow banded mottling.
+      const y = Math.max(0, cp.getY(i) / 870);
+      const band = 0.04 * Math.sin(cp.getX(i) * 0.011 + cp.getZ(i) * 0.007) * Math.sin(cp.getZ(i) * 0.013 - cp.getX(i) * 0.004);
+      const v = 0.7 - 0.24 * Math.sqrt(y) + band;
+      cloudCols.push(v * 0.97, v, v * 1.05);
+    }
+    cloudGeo.setAttribute('color', new THREE.Float32BufferAttribute(cloudCols, 3));
+    this.cloudDome = new THREE.Mesh(cloudGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false }));
+    this.cloudDome.visible = false;
+    this.group.add(this.cloudDome);
     const starPos: number[] = [];
     for (let i = 0; i < 1500; i++) {
       const u = Math.random() * 2 - 1;
@@ -157,7 +196,7 @@ export class Environment {
   }
 
   apply(t: TimeOfDay, renderer: THREE.WebGLRenderer, scene: THREE.Scene) {
-    const L = (this.lighting = lightingFor(t));
+    const L = (this.lighting = overcastLighting(lightingFor(t), this.overcast));
     const u = this.sky.material.uniforms;
     u.turbidity.value = L.turbidity;
     u.rayleigh.value = L.rayleigh;
@@ -168,7 +207,11 @@ export class Environment {
       u.cloudDensity.value = 0.45;
     }
     u.sunPosition.value.copy(L.sunDir).multiplyScalar(400);
-    this.sky.visible = !L.night;
+    const cloudy = this.overcast >= 0.5;
+    this.sky.visible = !L.night && !cloudy;
+    this.cloudDome.visible = !L.night && cloudy;
+    // The cloud deck takes the colour of the hour: cooler in the morning, dusky at sunset.
+    (this.cloudDome.material as THREE.MeshBasicMaterial).color.setRGB(...(t === 'sunset' ? [0.78, 0.66, 0.62] : t === 'morning' ? [0.88, 0.9, 0.95] : [1, 1, 1]) as [number, number, number]);
     this.nightDome.visible = L.night;
     this.stars.visible = L.night;
 

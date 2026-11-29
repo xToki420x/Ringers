@@ -15,8 +15,12 @@ export type PlantKind = 'blade' | 'leaf' | 'flower';
 
 export interface PlantUniforms {
   uTime: { value: number };
-  uWind: { value: number };
+  /** Wind direction × strength in the ground plane. */
+  uWind: { value: THREE.Vector2 };
 }
+
+/** Wind shared by every lawn (the weather sets it; length 1 is the gentle default). */
+export const PLANT_WIND = { value: new THREE.Vector2(0.8, 0.6) };
 
 export interface PlantLook {
   /** Lawn surface height the plants root in. */
@@ -44,7 +48,8 @@ const VERTEX_PARS = /* glsl */ `
 attribute vec4 iPos;
 attribute vec4 iShape;
 attribute vec3 iColor;
-uniform float uTime, uWind, uGroundY, uSway;
+uniform float uTime, uGroundY, uSway;
+uniform vec2 uWind;
 uniform vec2 uFade;
 varying vec3 vCol;
 varying vec3 vAux;
@@ -60,7 +65,7 @@ float plantFade(vec2 root) {
 const float MIN_SIZE = 0.04;
 vec2 plantSway(vec2 root, float h) {
   float gust = 0.55 + 0.3 * sin(uTime * 1.6 + root.x * 0.7 + root.y * 0.45) + 0.15 * sin(uTime * 3.1 + root.y * 1.9 - root.x * 0.6);
-  return vec2(0.8, 0.6) * (gust * uWind * uSway * h);
+  return uWind * (gust * uSway * h);
 }
 `;
 

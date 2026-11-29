@@ -5,7 +5,8 @@ import { PIT } from '../core/constants';
 import { haptic, sfx } from '../audio/sfx';
 import { ThrowControl, type Gesture } from '../input/throwControl';
 import { PHYSICS_DT, PhysicsWorld, stakeZ, type ContactEvent } from '../physics/physicsWorld';
-import { DEFAULT_ARC, planRelease, ZERO_ERROR, type DeliveryError, type ReleasePlan } from '../physics/throwModel';
+import { DEFAULT_ARC, planRelease, ZERO_ERROR, type Delivery, type DeliveryError, type ReleasePlan } from '../physics/throwModel';
+import { gustRange, hashSeed, throwWind, WEATHER, weatherOf, WET_GRIP, windRelative, type Wind } from '../physics/weather';
 import { castLooks, sanitizeCharacter } from '../render/characters';
 import { Pitcher } from '../render/pitcher';
 import { Stage } from '../render/stage';
@@ -115,6 +116,10 @@ export class App implements UIActions {
   // Online rooms.
   room: Room | null = null;
   private online: OnlineMatch | null = null;
+  // Weather: the seed every throw's wind derives from, throws so far, and the wind for the throw being lined up.
+  private weatherSeed = 0;
+  private windN = 0;
+  private turnWind: Wind = { x: 0, z: 0 };
   /** Code from an invite link (?room=CODE), offered on the online screen. */
   inviteCode = new URLSearchParams(location.search).get('room') ?? '';
 
@@ -313,7 +318,7 @@ export class App implements UIActions {
   startQuickMatch() {
     const q = this.data.quick;
     const opp = EXHIBITION_OPPONENTS[q.opponent] ?? EXHIBITION_OPPONENTS[0];
-    const cfg: MatchConfig = { mode: q.mode, target: q.target, distance: q.distance, pit: q.pit, time: q.time, venue: q.venue };
+    const cfg: MatchConfig = { mode: q.mode, target: q.target, distance: q.distance, pit: q.pit, time: q.time, venue: q.venue, weather: q.weather };
     this.beginMatch({ kind: 'quick' }, cfg, { ...opp }, `${opp.hometown}`);
   }
 
@@ -398,7 +403,7 @@ export class App implements UIActions {
 
   async onlineCreate() {
     const q = this.data.quick;
-    const cfg: MatchConfig = { mode: q.mode, target: q.target, distance: q.distance, pit: q.pit, time: q.time, venue: q.venue };
+    const cfg: MatchConfig = { mode: q.mode, target: q.target, distance: q.distance, pit: q.pit, time: q.time, venue: q.venue, weather: q.weather };
     this.room = await Room.create(this.member(), cfg, this.roomEvents());
     this.ui.lobby();
   }
@@ -453,8 +458,9 @@ export class App implements UIActions {
     };
     this.lastOnlineMid = st.match!.id;
     this.ui.clearScreens();
-    this.startMatchWith({ kind: 'online' }, { ...st.cfg }, [info(order[0]), info(order[1])], order[0] === st.match!.first ? 0 : 1, local === null ? `Room ${r.code} · watching` : `Room ${r.code}`);
+    // Known before the court is prepared: the match id seeds the weather on every device.
     this.online = { mid: st.match!.id, ids: order, local: local === null ? null : 0, n: 0, throws: new Map(), snaps: new Map(), waitSince: 0 };
+    this.startMatchWith({ kind: 'online' }, { ...st.cfg }, [info(order[0]), info(order[1])], order[0] === st.match!.first ? 0 : 1, local === null ? `Room ${r.code} · watching` : `Room ${r.code}`);
   }
 
   private onForfeit(mid: string, loser: string) {
@@ -520,7 +526,7 @@ export class App implements UIActions {
 
   startPractice() {
     const q = this.data.quick;
-    const cfg: MatchConfig = { mode: 'cancellation', target: 999, distance: q.distance, pit: q.pit, time: q.time, venue: q.venue };
+    const cfg: MatchConfig = { mode: 'cancellation', target: 999, distance: q.distance, pit: q.pit, time: q.time, venue: q.venue, weather: q.weather };
     this.session = { kind: 'practice' };
     this.players = [this.human(), this.human()];
     this.castPitchers();
@@ -576,8 +582,14 @@ export class App implements UIActions {
   private prepareCourt(cfg: MatchConfig) {
     this.clearDecor();
     this.previewLoadout(null);
-    this.physics = new PhysicsWorld(cfg.pit);
+    const weather = weatherOf(cfg.weather);
+    this.physics = new PhysicsWorld(cfg.pit, WEATHER[weather].wet);
+    this.control.slick = WEATHER[weather].wet ? WET_GRIP : 0;
+    this.weatherSeed = this.online ? hashSeed(this.online.mid) : (Math.random() * 2 ** 32) >>> 0;
+    this.windN = 0;
     this.stage.setVenue(venueOf(cfg.venue));
+    this.stage.setWeather(weather);
+    sfx.setWeather(WEATHER[weather].speed[1] / 9, WEATHER[weather].wet);
     this.stage.setPitMaterial(cfg.pit);
     if (this.stage.time !== cfg.time) this.stage.setTimeOfDay(cfg.time);
     this.stage.clearShoes();
@@ -600,6 +612,9 @@ export class App implements UIActions {
     this.online = null;
     this.setPhase('menu');
     this.timeScale = this.timeScaleTarget = 1;
+    this.stage.setWeather('calm');
+    sfx.setWeather(0, false);
+    this.ui.wind(null);
     if (this.stage.time !== 'afternoon') this.stage.setTimeOfDay('afternoon');
     this.stage.setVenue(this.menuVenue());
     this.stage.rakePits();
@@ -660,6 +675,7 @@ export class App implements UIActions {
     this.ui.sheet(null);
     this.ui.readout(null);
     if (this.match) this.ui.updateScore(this.match, [this.players![0].name, this.players![1].name]);
+    this.lineUpWind();
     if (p.isHuman) {
       this.setPhase('turn-human');
       this.stage.pitchers[0].root.visible = false;
@@ -678,7 +694,9 @@ export class App implements UIActions {
       const shot = this.stage.broadcastShot(this.pitchFrom(), cfg.distance, sides[idx]);
       this.stage.rig.set(shot, this.phaseCameraCut(), 3);
       // A friend's throw arrives over the network; the computer's is rolled here.
-      this.pendingAiError = p.remote ? null : aiDeliveryError(p, Math.random, this.match ? this.pressure() : 0);
+      this.pendingAiError = p.remote
+        ? null
+        : aiDeliveryError(p, Math.random, this.match ? this.pressure() : 0, { delivery: this.deliveryFor(p), wind: this.turnWind, wet: WEATHER[weatherOf(cfg.weather)].wet });
     }
   }
 
@@ -716,7 +734,7 @@ export class App implements UIActions {
     av.hand.getWorldPosition(from);
     const n = this.online?.n ?? 0;
     const shoe = this.release(p, g.error, g);
-    if (this.online && this.room) this.room.send({ k: 'throw', mid: this.online.mid, n, err: g.error });
+    if (this.online && this.room) this.room.send({ k: 'throw', mid: this.online.mid, n, err: g.error, wind: [this.turnWind.x, this.turnWind.z] });
     const off = from.sub(shoe.plan.state.position);
     if (off.length() < 0.6) this.stage.setShoeVisualOffset(shoe.id, off);
     this.stage.showViewShoe(null);
@@ -741,13 +759,12 @@ export class App implements UIActions {
 
   /** Put a shoe in the air. */
   private release(p: PlayerInfo, err: DeliveryError, gesture?: Gesture): LiveShoe {
-    const cfg = this.cfg();
     const idx = this.pitcherIndex();
-    const plan = planRelease(
-      { grip: p.grip, hand: p.hand, distance: cfg.distance, side: SIDE_FOR_HAND(p.hand), targetEnd: this.targetEnd(), arc: DEFAULT_ARC },
-      err,
-    );
+    const plan = planRelease(this.deliveryFor(p), err);
     const id = this.shoeSeq++;
+    this.physics.wind = this.turnWind;
+    this.windN++;
+    this.ui.wind(null);
     this.physics.addShoe(id, idx, p.loadout, plan.state);
     this.stage.addShoe(id, p.loadout);
     const shoe: LiveShoe = { id, owner: idx, plan, gesture, foul: false, firstContact: -1, landedAt: -1, stakeHits: 0 };
@@ -766,6 +783,25 @@ export class App implements UIActions {
     if (this.data.settings.slowmo && !(this.data.settings.fastAi && !p.isHuman)) this.timeScale = this.timeScaleTarget = p.isHuman ? 0.32 : 0.45;
     this.setPhase('flight');
     return shoe;
+  }
+
+  private deliveryFor(p: PlayerInfo): Delivery {
+    return { grip: p.grip, hand: p.hand, distance: this.cfg().distance, side: SIDE_FOR_HAND(p.hand), targetEnd: this.targetEnd(), arc: DEFAULT_ARC };
+  }
+
+  /**
+   * The wind for the throw about to be made (a pure function of the match
+   * seed and the throw's number, so every device in a room agrees): the
+   * scenery moves with it and the HUD shows it relative to the line of the
+   * pitch.
+   */
+  private lineUpWind() {
+    const weather = weatherOf(this.cfg().weather);
+    this.turnWind = throwWind(weather, this.weatherSeed, this.online ? this.online.n : this.windN);
+    this.stage.setWind(this.turnWind);
+    if (weather === 'calm') return this.ui.wind(null);
+    const rel = windRelative(this.turnWind, 0, this.targetEnd() === 1 ? 1 : -1);
+    this.ui.wind({ ...rel, speed: Math.hypot(this.turnWind.x, this.turnWind.z), gust: gustRange(weather, this.weatherSeed), rain: WEATHER[weather].wet, metric: this.data.settings.metric });
   }
 
   // ----------------------------------------------------------------- loop
@@ -816,6 +852,7 @@ export class App implements UIActions {
           const m = this.online?.throws.get(this.online.n);
           if (m) {
             this.pendingAiError = m.err;
+            if (m.wind) this.turnWind = { x: m.wind[0], z: m.wind[1] };
             if (this.phaseT > 0.3) this.ui.hint(`${p.name} is pitching`);
           } else ready = false;
         }

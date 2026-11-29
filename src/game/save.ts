@@ -6,6 +6,7 @@ import type { PitMaterial } from '../physics/physicsWorld';
 import { sanitizeCharacter, type CharacterId } from '../render/characters';
 import type { Quality } from '../render/textures';
 import { DEFAULT_VENUE, VENUE_IDS, venueOf, type VenueId } from '../render/venues';
+import { weatherOf, type Weather } from '../physics/weather';
 import { OUTFITS } from './cosmetics';
 import type { Unlocks } from './unlocks';
 import type { TimeOfDay } from './match';
@@ -50,6 +51,8 @@ export interface QuickPrefs {
   time: TimeOfDay;
   /** Venue for quick matches, practice, new online rooms and the title screen. */
   venue: VenueId;
+  /** Weather for quick matches, practice and new online rooms. */
+  weather: Weather;
 }
 
 export interface SaveData {
@@ -89,7 +92,7 @@ export function defaults(): SaveData {
       games: 0, wins: 0, shoes: 0, ringers: 0, doubles: 0, inCount: 0, countPoints: 0, bestRingerPct: 0,
       longestRingerStreak: 0, titles: 0, tournaments: 0, practiceShoes: 0, practiceRingers: 0,
     },
-    quick: { opponent: 1, mode: 'cancellation', target: 21, distance: 40, pit: 'sand', time: 'afternoon', venue: DEFAULT_VENUE },
+    quick: { opponent: 1, mode: 'cancellation', target: 21, distance: 40, pit: 'sand', time: 'afternoon', venue: DEFAULT_VENUE, weather: 'calm' },
     tournament: null,
     seenTutorial: false,
     unlocked: defaultUnlocks(),
@@ -119,7 +122,8 @@ export function load(): SaveData {
       settings: { ...d.settings, ...(s.settings ?? {}), character: sanitizeCharacter(s.settings?.character) },
       career: { ...d.career, ...(s.career ?? {}) },
       // Saves from before venues (or naming one no longer offered) play at the championship grounds.
-      quick: { ...d.quick, ...(s.quick ?? {}), venue: venueOf(s.quick?.venue) },
+      // Saves from before weather (or with an unknown one) play in calm air.
+      quick: { ...d.quick, ...(s.quick ?? {}), venue: venueOf(s.quick?.venue), weather: weatherOf(s.quick?.weather) },
       loadout: sanitizeLoadout(s.loadout),
       tournament: s.tournament && s.tournament.version === 1 ? s.tournament : null,
       unlocked: {

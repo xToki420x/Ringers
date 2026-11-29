@@ -6,6 +6,8 @@
  *  - Shoe-on-shoe clink, sand/clay thump, board knock.
  *  - Swing whoosh, crowd applause and cheers, ambient park wind and
  *    distant clangs from other courts.
+ *  - Weather: the ambient wind rises and gusts with the match's wind, and
+ *    rain is a soft high hiss.
  */
 
 export type Hardness = 'soft' | 'medium' | 'hard';
@@ -20,6 +22,10 @@ export class Sfx {
   private ambientStarted = false;
   private volume = 0.8;
   private lastPlay = new Map<string, number>();
+  // Weather beds (built with the ambience; the mix is remembered until then).
+  private windBed: { gain: GainNode; filter: BiquadFilterNode; lfo: GainNode } | null = null;
+  private rainGain: GainNode | null = null;
+  private weatherMix = { wind: 0, rain: false };
 
   /** Must be called from a user gesture (iOS). */
   unlock() {
@@ -343,6 +349,27 @@ export class Sfx {
     g.connect(this.ambBus);
     src.start();
     lfo.start();
+    this.windBed = { gain: g, filter: f, lfo: lg };
+    // Rain: high, slightly resonant hiss from a detuned copy of the noise.
+    const rain = ctx.createBufferSource();
+    rain.buffer = this.noise;
+    rain.loop = true;
+    rain.playbackRate.value = 0.93;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 1800;
+    const pk = ctx.createBiquadFilter();
+    pk.type = 'peaking';
+    pk.frequency.value = 5200;
+    pk.gain.value = 5;
+    this.rainGain = ctx.createGain();
+    this.rainGain.gain.value = 0;
+    rain.connect(hp);
+    hp.connect(pk);
+    pk.connect(this.rainGain);
+    this.rainGain.connect(this.ambBus);
+    rain.start();
+    this.applyWeather();
     // Distant ringers on other courts.
     const distant = () => {
       if (!this.ctx) return;
@@ -357,6 +384,22 @@ export class Sfx {
       setTimeout(distant, 2500 + Math.random() * 6000);
     };
     setTimeout(distant, 3000);
+  }
+
+  /** Weather ambience: `wind` 0 (still) … 1 (a strong wind), and whether it is raining. */
+  setWeather(wind: number, rain: boolean) {
+    this.weatherMix = { wind: Math.max(0, Math.min(1, Number.isFinite(wind) ? wind : 0)), rain };
+    this.applyWeather();
+  }
+
+  private applyWeather() {
+    const ctx = this.ctx, bed = this.windBed;
+    if (!ctx || !bed || !this.rainGain) return;
+    const t = ctx.currentTime, { wind, rain } = this.weatherMix;
+    bed.gain.gain.setTargetAtTime(0.05 * (1 + 2.4 * wind), t, 0.8);
+    bed.lfo.gain.setTargetAtTime(0.025 * (1 + 3 * wind), t, 0.8);
+    bed.filter.frequency.setTargetAtTime(420 + 700 * wind, t, 0.8);
+    this.rainGain.gain.setTargetAtTime(rain ? 0.09 : 0, t, 0.8);
   }
 
   setAmbient(on: boolean) {
