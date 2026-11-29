@@ -20,9 +20,9 @@ export type Difficulty = 'amateur' | 'pro' | 'world';
  * that still give a ringer.
  */
 export const DIFFICULTY: Record<Difficulty, { name: string; assist: number; jitter: number; zone: number; band: number; blurb: string }> = {
-  amateur: { name: 'Amateur', assist: 3.0, jitter: 1.25, zone: 0.029, band: 0.034, blurb: 'Forgiving, but ringers still take a clean stroke.' },
-  pro: { name: 'Pro', assist: 4.3, jitter: 1.6, zone: 0.021, band: 0.025, blurb: 'Tournament feel. Small mistakes cost ringers.' },
-  world: { name: 'World Class', assist: 5.6, jitter: 2.05, zone: 0.016, band: 0.019, blurb: 'A clean stroke and a steady hand, every time.' },
+  amateur: { name: 'Amateur', assist: 2.7, jitter: 1.15, zone: 0.032, band: 0.037, blurb: 'Forgiving, but ringers still take a clean stroke.' },
+  pro: { name: 'Pro', assist: 3.9, jitter: 1.5, zone: 0.023, band: 0.027, blurb: 'Tournament feel. Small mistakes cost ringers.' },
+  world: { name: 'World Class', assist: 5.1, jitter: 1.9, zone: 0.017, band: 0.02, blurb: 'A clean stroke and a steady hand, every time.' },
 };
 
 /** Power-meter value that produces the ideal speed. */

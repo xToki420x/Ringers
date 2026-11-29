@@ -1,11 +1,13 @@
 import type { PitchDistance } from '../core/constants';
-import { DEFAULT_LOADOUT, sanitizeLoadout, type Grip, type Loadout } from '../core/equipment';
+import { DEFAULT_LOADOUT, MODELS, sanitizeLoadout, type Grip, type Loadout } from '../core/equipment';
 import type { ScoringMode } from '../core/scoring';
 import type { Difficulty } from '../input/throwControl';
 import type { PitMaterial } from '../physics/physicsWorld';
 import { sanitizeCharacter, type CharacterId } from '../render/characters';
 import type { Quality } from '../render/textures';
-import { DEFAULT_VENUE, venueOf, type VenueId } from '../render/venues';
+import { DEFAULT_VENUE, VENUE_IDS, venueOf, type VenueId } from '../render/venues';
+import { OUTFITS } from './cosmetics';
+import type { Unlocks } from './unlocks';
 import type { TimeOfDay } from './match';
 import type { Tournament } from './tournament';
 
@@ -60,6 +62,8 @@ export interface SaveData {
   quick: QuickPrefs;
   tournament: Tournament | null;
   seenTutorial: boolean;
+  /** Shoes, venues and outfits the player has earned (see unlocks.ts). */
+  unlocked: Unlocks;
 }
 
 const KEY = 'ringers.save.v1';
@@ -88,6 +92,16 @@ export function defaults(): SaveData {
     quick: { opponent: 1, mode: 'cancellation', target: 21, distance: 40, pit: 'sand', time: 'afternoon', venue: DEFAULT_VENUE },
     tournament: null,
     seenTutorial: false,
+    unlocked: defaultUnlocks(),
+  };
+}
+
+/** Everything that is not earned on the career ladder. */
+export function defaultUnlocks(): Unlocks {
+  return {
+    shoe: Object.keys(MODELS),
+    venue: [...VENUE_IDS],
+    outfit: OUTFITS.filter((o) => o.unlock === 'free').map((o) => o.id),
   };
 }
 
@@ -108,6 +122,11 @@ export function load(): SaveData {
       quick: { ...d.quick, ...(s.quick ?? {}), venue: venueOf(s.quick?.venue) },
       loadout: sanitizeLoadout(s.loadout),
       tournament: s.tournament && s.tournament.version === 1 ? s.tournament : null,
+      unlocked: {
+        shoe: [...new Set([...d.unlocked.shoe, ...(s.unlocked?.shoe ?? [])])],
+        venue: [...new Set([...d.unlocked.venue, ...(s.unlocked?.venue ?? [])])],
+        outfit: [...new Set([...d.unlocked.outfit, ...(s.unlocked?.outfit ?? [])])],
+      },
     };
   } catch {
     return d;
