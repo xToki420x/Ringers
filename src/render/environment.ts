@@ -5,10 +5,13 @@ import { COURT_SPACING } from './court';
 import type { BodyMesh } from './humanBody';
 import type { MapSet, Quality } from './textures';
 import { buildBackyard } from './venueBackyard';
+import { buildBeach } from './venueBeach';
 import { buildChampionship } from './venueChampionship';
+import { buildFairgrounds } from './venueFairgrounds';
 import type { VenueContext, VenueScene } from './venueKit';
 import { buildLakeside } from './venueLakeside';
 import { buildPark } from './venuePark';
+import { buildRanch } from './venueRanch';
 import { courtSlots, type VenueId } from './venues';
 import type { Crowd, Scoreboard } from './venueStands';
 
@@ -74,6 +77,9 @@ const BUILDERS: Record<VenueId, (ctx: VenueContext) => VenueScene> = {
   backyard: buildBackyard,
   park: buildPark,
   lakeside: buildLakeside,
+  fairgrounds: buildFairgrounds,
+  beach: buildBeach,
+  ranch: buildRanch,
 };
 
 /** Stand-in where nobody is watching: cheering is a no-op. */

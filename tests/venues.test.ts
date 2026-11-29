@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import * as THREE from 'three';
 import { courtSlots, DEFAULT_VENUE, VENUE_IDS, VENUES, venueOf } from '../src/render/venues';
-import { cleanGeometry, gableRoof, gableShell, ribbon, worldUV } from '../src/render/venueKit';
-import { lampPost, parkBench, picnicTable, trashCan, windowUnit } from '../src/render/props';
+import { cleanGeometry, gableRoof, gableShell, gambrelLine, gambrelShell, ribbon, roofOnLine, worldUV } from '../src/render/venueKit';
+import { boardFence, lampPost, parkBench, picnicTable, roundBale, splitRailFence, squareBale, trashCan, windowUnit } from '../src/render/props';
+import { BOX, FT, HALF_COURT } from '../src/core/constants';
+import { COURT_EDGE } from '../src/render/court';
 
 /** Smallest triangle area, worst normal length error and whether everything is finite (non-indexed geometry). */
 function inspect(g: THREE.BufferGeometry) {
@@ -27,6 +29,14 @@ describe('venues', () => {
     expect(venueOf('')).toBe('championship');
     expect(venueOf('moon')).toBe(DEFAULT_VENUE);
     for (const id of VENUE_IDS) expect(venueOf(id)).toBe(id);
+  });
+
+  test('the fairgrounds, beach and ranch are offered with their own ids', () => {
+    expect(VENUE_IDS).toEqual(expect.arrayContaining(['fairgrounds', 'beach', 'ranch']));
+    expect(VENUES.fairgrounds.courts).toBe(3);
+    expect(VENUES.beach.courts).toBe(2);
+    expect([1, 2]).toContain(VENUES.ranch.courts);
+    for (const id of VENUE_IDS) expect(VENUES[id].id).toBe(id);
   });
 
   test('every venue lays out its number of courts around the playing court', () => {
@@ -88,6 +98,15 @@ describe('venue geometry', () => {
       ...lampPost(3.6).metal,
       ...lampPost(3.6).lamp,
       ...windowUnit(1.1, 1.35).trim,
+      gambrelShell(11, 16, 4.2, 9.4, 33, 7),
+      ...roofOnLine(gambrelLine(11, 4.2, 9.4), 16, 33, 7, { eave: 0.45, rake: 0.4, t: 0.14, rotY: 0.3 }),
+      ...roundBale(),
+      ...squareBale().straw,
+      ...squareBale().twine,
+      ...boardFence(15, -9, 24, -9),
+      ...boardFence(24, -9, 24, 4, 1.1, 2),
+      ...splitRailFence(-48, -17, -21, -17, 3),
+      ...splitRailFence(13, 7, 13, -1, 4),
     ];
     for (const p of parts) {
       const g = cleanGeometry(worldUV(flatten(p), 1));
@@ -99,5 +118,20 @@ describe('venue geometry', () => {
       const uv = g.getAttribute('uv').array as ArrayLike<number>;
       for (let i = 0; i < uv.length; i++) expect(Number.isFinite(uv[i])).toBe(true);
     }
+  });
+});
+
+describe('court diagram', () => {
+  test('the edging frames the 6 ft court from backboard to backboard', () => {
+    expect(COURT_EDGE.x - COURT_EDGE.width / 2).toBeCloseTo(BOX.width / 2, 6);
+    expect(BOX.width).toBeCloseTo(6 * FT, 6);
+    expect(COURT_EDGE.halfLength).toBeGreaterThan(HALF_COURT + BOX.backboardDistance);
+  });
+
+  test('1 ft from backboard to box, a 6 ft box, 10 ft extended platforms and 14 ft open in the middle', () => {
+    expect(BOX.backboardDistance - BOX.length / 2).toBeCloseTo(1 * FT, 6);
+    expect(BOX.length).toBeCloseTo(6 * FT, 6);
+    const extendedEnd = HALF_COURT - BOX.length / 2 - 10 * FT;
+    expect(2 * extendedEnd).toBeCloseTo(14 * FT, 6);
   });
 });

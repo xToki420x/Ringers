@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { COURT_EDGE } from './court';
 import type { Lighting } from './environment';
 import type { Crowd, Scoreboard } from './venueStands';
 import { flat } from './geo';
@@ -36,10 +37,14 @@ export interface VenueScene {
   update(dt: number, time: number): void;
 }
 
-/** Lawn ground plus grass blades for a venue (both follow the venue's courts). */
+/** Lawn ground plus grass blades for a venue (both follow the venue's courts; no blade grows through the court edging). */
 export function buildGround(ctx: VenueContext, style: GrassStyle, group: THREE.Group, opts: Omit<GrassOptions, 'style' | 'courts'> = {}): Grass {
   group.add(buildLawn(ctx.grass, ctx.q, { style, size: 240, courts: ctx.courts }));
-  const grass = new Grass(ctx.q, { style, courts: ctx.courts, ...opts });
+  const onEdging = (x: number, z: number) =>
+    Math.abs(z) < COURT_EDGE.halfLength + 0.04 && ctx.courts.some((cx) => Math.abs(Math.abs(x - cx) - COURT_EDGE.x) < COURT_EDGE.width / 2 + 0.035);
+  const extra = opts.blocked;
+  const blocked = extra ? (x: number, z: number) => onEdging(x, z) || extra(x, z) : onEdging;
+  const grass = new Grass(ctx.q, { style, courts: ctx.courts, ...opts, blocked });
   group.add(grass.mesh);
   return grass;
 }
@@ -90,22 +95,66 @@ export function beam(a: THREE.Vector3, b: THREE.Vector3, w: number, h: number): 
 }
 
 /**
- * A building's shell: the five-sided cross-section (walls `h` high, ridge
- * `ridge` high, `w` wide) extruded `len` along x, centred on (x, z).
+ * A building's shell: a closed cross-section (x across, y up, in metres)
+ * extruded `len` along x, centred on (x, z), turned `rotY`.
  */
-export function gableShell(w: number, len: number, h: number, ridge: number, x: number, z: number, rotY = 0): THREE.BufferGeometry {
-  const s = new THREE.Shape();
-  s.moveTo(-w / 2, 0);
-  s.lineTo(w / 2, 0);
-  s.lineTo(w / 2, h);
-  s.lineTo(0, ridge);
-  s.lineTo(-w / 2, h);
-  s.closePath();
+export function profileShell(profile: [number, number][], len: number, x: number, z: number, rotY = 0): THREE.BufferGeometry {
+  const s = new THREE.Shape(profile.map(([px, py]) => new THREE.Vector2(px, py)));
   const g = new THREE.ExtrudeGeometry(s, { depth: len, bevelEnabled: false });
   // Shape lies in xy and extrudes along +z: turn it so the length runs along x.
   g.translate(0, 0, -len / 2).rotateY(Math.PI / 2);
   if (rotY) g.rotateY(rotY);
   return g.translate(x, 0, z);
+}
+
+/**
+ * A building's shell: the five-sided cross-section (walls `h` high, ridge
+ * `ridge` high, `w` wide) extruded `len` along x, centred on (x, z).
+ */
+export function gableShell(w: number, len: number, h: number, ridge: number, x: number, z: number, rotY = 0): THREE.BufferGeometry {
+  return profileShell([[-w / 2, 0], [w / 2, 0], [w / 2, h], [0, ridge], [-w / 2, h]], len, x, z, rotY);
+}
+
+/** Cross-section of a gambrel (barn) roof line, eave to eave: steep lower slopes breaking to shallow upper ones. */
+export function gambrelLine(w: number, h: number, ridge: number): [number, number][] {
+  const knee: [number, number] = [w * 0.31, h + (ridge - h) * 0.66];
+  return [[-w / 2, h], [-knee[0], knee[1]], [0, ridge], [knee[0], knee[1]], [w / 2, h]];
+}
+
+/** A gambrel barn's shell (walls `h`, ridge `ridge`, `w` wide, `len` long along x). */
+export function gambrelShell(w: number, len: number, h: number, ridge: number, x: number, z: number, rotY = 0): THREE.BufferGeometry {
+  return profileShell([[-w / 2, 0], [w / 2, 0], ...gambrelLine(w, h, ridge).reverse()], len, x, z, rotY);
+}
+
+/**
+ * Roof slabs `t` thick laid along a roof line (cross-section points from
+ * eave to eave over the ridge, x across and y up), running `len` along x
+ * plus `rake` past each gable, overhanging `eave` at both eaves, with a
+ * ridge cap where the line peaks.
+ */
+export function roofOnLine(line: [number, number][], len: number, x: number, z: number, opts: { eave?: number; rake?: number; t?: number; rotY?: number } = {}): THREE.BufferGeometry[] {
+  const { eave = 0.4, rake = 0.3, t = 0.1, rotY = 0 } = opts;
+  const out: THREE.BufferGeometry[] = [];
+  const last = line.length - 2;
+  let peak = 0;
+  for (let i = 0; i <= last; i++) {
+    const [ax, ay] = line[i], [bx, by] = line[i + 1];
+    const L = Math.hypot(bx - ax, by - ay);
+    const dx = (bx - ax) / L, dy = (by - ay) / L;
+    // Extend over the eaves at the ends, and a little past each joint so slabs overlap.
+    const pre = i === 0 ? eave : t, post = i === last ? eave : t;
+    const mx = (ax + bx) / 2 + (dx * (post - pre)) / 2 - (dy * t) / 2;
+    const my = (ay + by) / 2 + (dy * (post - pre)) / 2 + (dx * t) / 2;
+    // Profile x runs along world z (as in `profileShell`).
+    out.push(new THREE.BoxGeometry(len + 2 * rake, t, L + pre + post).rotateX(-Math.atan2(dy, dx)).translate(0, my + 0.01, mx));
+    if (line[i + 1][1] > line[peak][1]) peak = i + 1;
+  }
+  const [, py] = line[peak];
+  out.push(new THREE.BoxGeometry(len + 2 * rake, t * 1.2, 0.3).translate(0, py + t * 0.9, 0));
+  return out.map((g) => {
+    if (rotY) g.rotateY(rotY);
+    return g.translate(x, 0, z);
+  });
 }
 
 /**
@@ -212,6 +261,25 @@ export function cleanGeometry(g: THREE.BufferGeometry): THREE.BufferGeometry {
   out.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
   out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   return out;
+}
+
+/**
+ * Paint a geometry (centred on the vertical axis) in `n` stripes by angle
+ * around that axis, cycling through `colors`, as flat per-triangle vertex
+ * colours (tents, umbrellas). Returns non-indexed geometry without UVs.
+ */
+export function angleStripes(g: THREE.BufferGeometry, colors: THREE.Color[], n: number): THREE.BufferGeometry {
+  const f = g.toNonIndexed();
+  const p = f.getAttribute('position');
+  const col: number[] = [];
+  for (let i = 0; i < p.count; i += 3) {
+    const cx = (p.getX(i) + p.getX(i + 1) + p.getX(i + 2)) / 3, cz = (p.getZ(i) + p.getZ(i + 1) + p.getZ(i + 2)) / 3;
+    const c = colors[Math.floor(((Math.atan2(cz, cx) / (Math.PI * 2) + 1) * n) % n) % colors.length];
+    for (let k = 0; k < 3; k++) col.push(c.r, c.g, c.b);
+  }
+  f.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  f.deleteAttribute('uv');
+  return f;
 }
 
 /** Only position, normal and uv survive merging (every helper above provides all three). */
@@ -327,6 +395,44 @@ export function contactShadows(group: THREE.Group, rects: [number, number, numbe
   };
   mesh.renderOrder = 1;
   group.add(mesh);
+}
+
+/**
+ * Far terrain all round the horizon (hills, mesas, dunes): a ring from
+ * radius `r0` to `r1` around (cx, cz), with height and colour given per
+ * angle (u, 0..1) and radial position (t, 0..1). Shading comes from the
+ * smooth surface; vertex colours carry the look.
+ */
+export function horizonRing(
+  group: THREE.Group,
+  opts: { r0: number; r1: number; segments: number; rings: number; cx?: number; cz?: number; height: (u: number, t: number) => number; color: (u: number, t: number, y: number, out: THREE.Color) => void },
+): THREE.Mesh {
+  const { r0, r1, segments: NA, rings: NR, cx = 0, cz = 0 } = opts;
+  const pos: number[] = [], col: number[] = [], idx: number[] = [];
+  const c = new THREE.Color();
+  for (let i = 0; i <= NA; i++) {
+    const u = i / NA, a = u * Math.PI * 2;
+    for (let j = 0; j <= NR; j++) {
+      const t = j / NR, r = r0 + (r1 - r0) * t;
+      const y = opts.height(u % 1, t);
+      pos.push(cx + Math.cos(a) * r, y, cz + Math.sin(a) * r);
+      opts.color(u % 1, t, y, c);
+      col.push(c.r, c.g, c.b);
+    }
+  }
+  for (let i = 0; i < NA; i++)
+    for (let j = 0; j < NR; j++) {
+      const a = i * (NR + 1) + j;
+      idx.push(a, a + NR + 1, a + 1, a + 1, a + NR + 1, a + NR + 2);
+    }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }));
+  group.add(mesh);
+  return mesh;
 }
 
 /**
