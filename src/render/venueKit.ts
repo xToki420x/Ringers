@@ -263,6 +263,25 @@ export function cleanGeometry(g: THREE.BufferGeometry): THREE.BufferGeometry {
   return out;
 }
 
+/**
+ * Paint a geometry (centred on the vertical axis) in `n` stripes by angle
+ * around that axis, cycling through `colors`, as flat per-triangle vertex
+ * colours (tents, umbrellas). Returns non-indexed geometry without UVs.
+ */
+export function angleStripes(g: THREE.BufferGeometry, colors: THREE.Color[], n: number): THREE.BufferGeometry {
+  const f = g.toNonIndexed();
+  const p = f.getAttribute('position');
+  const col: number[] = [];
+  for (let i = 0; i < p.count; i += 3) {
+    const cx = (p.getX(i) + p.getX(i + 1) + p.getX(i + 2)) / 3, cz = (p.getZ(i) + p.getZ(i + 1) + p.getZ(i + 2)) / 3;
+    const c = colors[Math.floor(((Math.atan2(cz, cx) / (Math.PI * 2) + 1) * n) % n) % colors.length];
+    for (let k = 0; k < 3; k++) col.push(c.r, c.g, c.b);
+  }
+  f.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  f.deleteAttribute('uv');
+  return f;
+}
+
 /** Only position, normal and uv survive merging (every helper above provides all three). */
 function core(g: THREE.BufferGeometry): THREE.BufferGeometry {
   const f = flat(g);

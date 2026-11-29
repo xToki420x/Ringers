@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { boardFence, Bunting, lampPost, place, roundBale, squareBale, StringLights, windowUnit } from './props';
 import { bannerTexture, fbm, hash } from './textures';
 import { Forest, type TreePlacement } from './trees';
-import { Batch, beam, box, buildGround, contactShadows, gableRoof, gambrelLine, gambrelShell, horizonRing, mapped, propMaterial, ribbon, rng, rod, roofOnLine, type VenueContext, type VenueScene } from './venueKit';
+import { angleStripes, Batch, beam, box, buildGround, contactShadows, gableRoof, gambrelLine, gambrelShell, horizonRing, mapped, propMaterial, ribbon, rng, rod, roofOnLine, type VenueContext, type VenueScene } from './venueKit';
 import { Crowd, type Seat } from './venueStands';
 import { awningTexture, corrugatedMaps, edgeFade, glowTexture, gravelMaps, plankMaps, shingleMaps, strawMaps } from './venueTextures';
 
@@ -26,7 +26,7 @@ const BARN = { x: 33, z: 7, w: 11, len: 16, wall: 4.2, ridge: 9.4 };
 const SHED = { x: 4, z: -33, w: 7, len: 24 };
 /** Show pen between the courts and the barns. */
 const PEN = { x0: 15, x1: 24, z0: -9, z1: 4 };
-const FOOD = { x: 11.5, z: -13.5, rot: Math.PI * 0.2 };
+const FOOD = { x: 11.5, z: -13.5, rot: -0.7 };
 /** Midway booths in a row behind the north end, facing the courts. */
 const MIDWAY_Z = 30;
 const WHEEL = { x: -34, z: 74, hub: 13.5, r: 11.5 };
@@ -71,7 +71,7 @@ export function buildFairgrounds(ctx: VenueContext): VenueScene {
   bales(b, m, seats);
   const lampGlass: THREE.BufferGeometry[] = [];
   const glowAt: THREE.Vector3[] = [];
-  for (const [x, z] of [[14.2, -22], [14.2, -5], [13.8, 9], [-14, MIDWAY_Z - 5.6], [4, MIDWAY_Z - 5.6], [24, MIDWAY_Z - 5.6]]) {
+  for (const [x, z] of [[14.2, -22], [14.2, -5], [13.8, 9], [-11, MIDWAY_Z - 5.6], [11, MIDWAY_Z - 5.6], [26, MIDWAY_Z - 5.6]]) {
     const lp = lampPost(3.8);
     b.add(m.iron, place(lp.metal, x, z));
     lampGlass.push(...place(lp.lamp, x, z));
@@ -275,7 +275,7 @@ function livestockShed(b: Batch, m: Mats) {
     for (const s of [-1, 1]) b.add(m.stand, box(0.16, eave, 0.16, px, eave / 2, z + s * (w / 2 - 0.1)), 1, true);
     if (i < 7) b.add(m.fence, boardFence(px + 0.1, z - w / 2 + 0.3, px + 0.1, z + w / 2 - 0.3, 1.1, 2), 1, true);
   }
-  b.add(m.stand, box(len, 2.2, 0.05, x, 1.1, z - w / 2 + 0.05), 1.2, true);
+  b.add(m.barn, box(len, 2.2, 0.05, x, 1.1, z - w / 2 + 0.05), 1.2, true);
   b.add(m.redTin, gableRoof(w, len, eave, ridge, x, z, { eave: 0.5, rake: 0.3, t: 0.06 }), 1.4, true);
   b.add(m.straw, box(len - 0.4, 0.04, w - 0.6, x, 0.02, z), 1.5);
 }
@@ -324,7 +324,8 @@ function booth(b: Batch, m: Mats, group: THREE.Group, x: number, z: number, rot:
   const to = <T extends THREE.BufferGeometry | THREE.BufferGeometry[]>(g: T) => place(g, x, z, rot);
   b.add(m.booth, to([box(W, H, 0.06, 0, H / 2, -D / 2), box(0.06, H, D, -W / 2, H / 2, 0), box(0.06, H, D, W / 2, H / 2, 0)]), 1.2, true);
   b.add(m.booth, to(box(W, 1.0, 0.45, 0, 0.5, D / 2 - 0.22)), 1.2, true);
-  b.add(m.trim, to([box(W + 0.1, 0.05, 0.55, 0, 1.02, D / 2 - 0.22), box(W + 0.2, 0.1, D + 0.2, 0, H + 0.05, 0)]));
+  b.add(m.trim, to(box(W + 0.1, 0.05, 0.55, 0, 1.02, D / 2 - 0.22)));
+  b.add(m.redTin, to(box(W + 0.2, 0.1, D + 0.2, 0, H + 0.05, 0)), 1.4);
   for (const s of [-1, 1]) b.add(m.trim, to(box(0.1, H, 0.1, s * (W / 2 - 0.03), H / 2, D / 2 - 0.03)));
   // Awning: a striped canvas slab out over the front.
   const mat = propMaterial({ map: awning, roughness: 0.9, ao: 1 });
@@ -395,13 +396,13 @@ function ferrisWheel(group: THREE.Group, m: Mats, q: VenueContext['q']): { updat
       for (let d = 1.2; d <= R; d += step) {
         bulbPos.push(Math.cos(a) * d, Math.sin(a) * d, s * (half + 0.12));
         const c = d > R - step ? colours[i % 3] : warm;
-        bulbCol.push(c.r, c.g, c.b);
+        bulbCol.push(c.r * 2.5, c.g * 2.5, c.b * 2.5);
       }
     }
   const bulbGeo = new THREE.BufferGeometry();
   bulbGeo.setAttribute('position', new THREE.Float32BufferAttribute(bulbPos, 3));
   bulbGeo.setAttribute('color', new THREE.Float32BufferAttribute(bulbCol, 3));
-  const bulbs = new THREE.Points(bulbGeo, new THREE.PointsMaterial({ map: glowTexture(), vertexColors: true, size: 0.9, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  const bulbs = new THREE.Points(bulbGeo, new THREE.PointsMaterial({ map: glowTexture(), vertexColors: true, size: 1.5, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
   bulbs.visible = false;
   rotor.add(bulbs);
   const mat = new THREE.Matrix4();
@@ -429,20 +430,8 @@ function tent(group: THREE.Group) {
   const { x, z, r } = TENT;
   const wall = new THREE.CylinderGeometry(r, r, 3, 32, 1, true).translate(0, 1.5, 0);
   const roof = new THREE.ConeGeometry(r + 0.6, 5.5, 32, 1, true).translate(0, 3 + 2.75 - 0.3, 0);
-  const stripes = (g: THREE.BufferGeometry) => {
-    const f = g.toNonIndexed();
-    const p = f.getAttribute('position');
-    const col: number[] = [];
-    const red = new THREE.Color(0xb8201c), white = new THREE.Color(0xf2ede2);
-    for (let i = 0; i < p.count; i += 3) {
-      const cx = (p.getX(i) + p.getX(i + 1) + p.getX(i + 2)) / 3, cz = (p.getZ(i) + p.getZ(i + 1) + p.getZ(i + 2)) / 3;
-      const c = Math.floor(((Math.atan2(cz, cx) / (Math.PI * 2) + 1) * 16) % 2) ? red : white;
-      for (let k = 0; k < 3; k++) col.push(c.r, c.g, c.b);
-    }
-    f.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    f.deleteAttribute('uv');
-    return f;
-  };
+  const red = new THREE.Color(0xb8201c), white = new THREE.Color(0xf2ede2);
+  const stripes = (g: THREE.BufferGeometry) => angleStripes(g, [white, red], 32);
   const g = mergeGeometries([stripes(wall), stripes(roof), stripes(new THREE.CylinderGeometry(0.12, 0.12, 2.2, 8).translate(0, 9.2, 0))])!;
   const mesh = new THREE.Mesh(g.translate(x, 0, z), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }));
   group.add(mesh);
@@ -473,7 +462,6 @@ function trees(q: VenueContext['q']): TreePlacement[] {
   const out: TreePlacement[] = [
     { x: -15, z: -14, scale: 1.5, rot: 0.6, species: 'oak', seed: 3 },
     { x: -16, z: 15, scale: 1.6, rot: 2.1, species: 'maple', seed: 4 },
-    { x: 8, z: 24, scale: 1.4, rot: 4.2, species: 'oak', seed: 5 },
   ];
   const r = rng(61);
   const count = q === 'low' ? 24 : q === 'medium' ? 40 : 56;
