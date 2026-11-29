@@ -52,9 +52,13 @@ export interface StrokeMeasure {
   dev: number;
 }
 
-/** Turn a measured stroke into the delivery error for a difficulty. */
-export function gestureError(m: StrokeMeasure, difficulty: Difficulty, random: () => number = Math.random): DeliveryError {
-  const { assist, jitter } = DIFFICULTY[difficulty];
+/**
+ * Turn a measured stroke into the delivery error for a difficulty. `slick`
+ * roughens the release of a wet shoe (0 = dry; rain uses WET_GRIP).
+ */
+export function gestureError(m: StrokeMeasure, difficulty: Difficulty, random: () => number = Math.random, slick = 0): DeliveryError {
+  const { assist } = DIFFICULTY[difficulty];
+  const jitter = DIFFICULTY[difficulty].jitter * (1 + slick);
   // Gaussian release noise (Box–Muller), sized per axis for one unit of jitter.
   const noise = (sigma: number) => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random()) * sigma * jitter;
   return {
@@ -98,6 +102,8 @@ export class ThrowControl {
   private ctx: CanvasRenderingContext2D;
   private enabled = false;
   difficulty: Difficulty = 'pro';
+  /** Wet grip in the rain (see gestureError). */
+  slick = 0;
   showGuides = true;
   private dpr = 1;
   private hintPulse = 0;
@@ -223,7 +229,7 @@ export class ThrowControl {
     }
     signedDev /= Math.max(1, this.path.length);
     const dev = Math.abs(maxDev) / W;
-    const err = gestureError({ power: this.power, rel, drift, sway: signedDev / W, dev }, this.difficulty);
+    const err = gestureError({ power: this.power, rel, drift, sway: signedDev / W, dev }, this.difficulty, Math.random, this.slick);
     const g: Gesture = { power: this.power, error: err, flipFactor: 1 + err.rotation, drift, wobbly: dev > 0.03 };
     this.reset();
     this.hooks.onSwing(1, g.power);

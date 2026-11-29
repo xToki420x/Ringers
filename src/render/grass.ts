@@ -7,7 +7,7 @@ import type { GrassStyle } from './lawn';
 import { GRASS_LOOKS, WILD, type GrassLook } from './grassStyles';
 import { lawnFields, noiseAt, type LawnFields } from './lawnFields';
 import { flowerGeometry, lawnShoot, leafGeometry, meadowClump } from './grassGeometry';
-import { plantMaterial, type PlantLook, type PlantUniforms } from './grassMaterial';
+import { PLANT_WIND, plantMaterial, type PlantLook, type PlantUniforms } from './grassMaterial';
 
 /**
  * Instanced 3D grass: shoots of curved, tapered blades grown in natural
@@ -212,7 +212,7 @@ type FlowerKind = keyof typeof FLOWERS;
 
 export class Grass {
   readonly mesh = new THREE.Group();
-  private readonly uniforms: PlantUniforms = { uTime: { value: 0 }, uWind: { value: 1 } };
+  private readonly uniforms: PlantUniforms = { uTime: { value: 0 }, uWind: PLANT_WIND };
   private readonly look: GrassLook;
   private readonly courts: number[];
   private readonly rnd = mulberry32(1234);

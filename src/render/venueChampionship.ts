@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { HALF_COURT } from '../core/constants';
 import { COURT_SPACING } from './court';
 import { bannerTexture } from './textures';
+import { SWAY } from './weather';
 import { Forest, type TreePlacement } from './trees';
 import { buildGround, rng, type VenueContext, type VenueScene } from './venueKit';
 import { Crowd, Scoreboard, type Seat } from './venueStands';
@@ -51,13 +52,16 @@ export function buildChampionship(ctx: VenueContext): VenueScene {
       lamps.heads.emissiveIntensity = night ? 3 : 0;
     },
     update(dt, time) {
+      // Flags stream downwind in a real wind, ripple harder and quicker the stronger it blows.
+      const amp = Math.min(2.2, SWAY.strength), quick = Math.sqrt(amp);
       for (const f of flags) {
+        f.mesh.rotation.y = SWAY.blowing ? Math.atan2(-SWAY.z, SWAY.x) : 0;
         const pos = f.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
         for (let i = 0; i < pos.count; i++) {
           const x = f.base[i * 3];
           const y = f.base[i * 3 + 1];
           const w = x / 1.8;
-          pos.setZ(i, Math.sin(time * 3.1 + x * 3.2 + f.phase) * 0.12 * w + Math.sin(time * 5.3 + y * 4) * 0.03 * w);
+          pos.setZ(i, Math.sin(time * 3.1 * quick + x * 3.2 + f.phase) * 0.12 * amp * w + Math.sin(time * 5.3 * quick + y * 4) * 0.03 * amp * w);
         }
         pos.needsUpdate = true;
         f.mesh.geometry.computeVertexNormals();

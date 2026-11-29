@@ -22,6 +22,8 @@ import { concreteMaps, configureTextureDetail, woodMaps, type MapSet, type Quali
 import { sandMaps } from './sandTextures';
 import { grassMaps } from './lawnTextures';
 import { courtSlots, DEFAULT_VENUE, type VenueId } from './venues';
+import { WEATHER, type Weather, type Wind } from '../physics/weather';
+import { Rain, setSceneWind } from './weather';
 
 /**
  * The 3D world: renderer, scene graph, court, deformable pits, shoes,
@@ -108,6 +110,7 @@ export class Stage {
   env!: Environment;
   pits!: [SandPit, SandPit];
   particles!: Particles;
+  rain!: Rain;
   pitchers!: [Pitcher, Pitcher];
   private shoes = new Map<number, ShoeVisual>();
   envMap: THREE.Texture | null = null;
@@ -188,6 +191,8 @@ export class Stage {
     this.setVenue(venue);
     this.particles = new Particles(new THREE.Color(0.77, 0.64, 0.46));
     this.scene.add(this.particles.group);
+    this.rain = new Rain(q);
+    this.scene.add(this.rain.mesh);
     progress(0.8, 'Suiting up the pitchers');
     await yieldFrame();
     this.models = await modelsP;
@@ -232,6 +237,7 @@ export class Stage {
   setTimeOfDay(t: TimeOfDay) {
     this.timeOfDay = t;
     this.env.apply(t, this.renderer, this.scene);
+    this.rain?.setLight(t === 'night');
     // Environment map for metal reflections, from the sky.
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const envScene = new THREE.Scene();
@@ -250,17 +256,21 @@ export class Stage {
       ground.position.y = -1;
       envScene.add(ground);
     } else {
-      const sky = this.env.sky.clone();
-      sky.material = this.env.sky.material;
+      // Under rain cloud the probe is the grey deck itself, with only a faint sun.
+      const overcast = this.env.overcast >= 0.5;
+      const skySrc = overcast ? this.env.cloudDome : this.env.sky;
+      const sky = skySrc.clone();
+      sky.material = skySrc.material;
+      sky.visible = true;
       envScene.add(sky);
       // A studio-quality outdoor probe: a hot sun disc for crisp specular
       // highlights, bright cloud banks, a dark tree line on the horizon and
       // a sunlit lawn — the structure that makes polished steel read as steel.
       const L = this.env.lighting;
-      const sun = new THREE.Mesh(new THREE.SphereGeometry(16, 16, 8), new THREE.MeshBasicMaterial({ color: L.sunColor.clone().multiplyScalar(26) }));
+      const sun = new THREE.Mesh(new THREE.SphereGeometry(16, 16, 8), new THREE.MeshBasicMaterial({ color: L.sunColor.clone().multiplyScalar(overcast ? 3 : 26) }));
       sun.position.copy(L.sunDir).multiplyScalar(420);
       envScene.add(sun);
-      const cloudMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 2.2, 2.3), side: THREE.DoubleSide });
+      const cloudMat = new THREE.MeshBasicMaterial({ color: overcast ? new THREE.Color(0.9, 0.92, 0.96) : new THREE.Color(2.2, 2.2, 2.3), side: THREE.DoubleSide });
       for (let i = 0; i < 9; i++) {
         const a = (i / 9) * Math.PI * 2 + 0.4;
         const c = new THREE.Mesh(new THREE.PlaneGeometry(160 + (i % 3) * 60, 40 + (i % 2) * 20), cloudMat);
@@ -289,6 +299,63 @@ export class Stage {
     const slots = courtSlots(id);
     for (const [c, g] of this.courts) g.visible = slots.includes(c);
     this.env.setVenue(id);
+    this.applyWetness();
+  }
+
+  // ---------------------------------------------------------------- weather
+
+  weather: Weather = 'calm';
+  /** Original look of every material the rain has wetted. */
+  private dry = new WeakMap<THREE.MeshStandardMaterial, { color: THREE.Color; roughness: number }>();
+
+  /** Set the match weather: rain cloud and falling rain, and wet surfaces. */
+  setWeather(w: Weather) {
+    if (w === this.weather) return;
+    this.weather = w;
+    this.env.overcast = w === 'rain' ? 1 : 0;
+    this.setTimeOfDay(this.timeOfDay);
+    this.rain.visible = w === 'rain';
+    this.applyWetness();
+    if (w === 'calm') this.setWind({ x: 0, z: 0 });
+  }
+
+  /** The wind blowing right now: rain slant and how the grass, trees and flags move. */
+  setWind(wind: Wind) {
+    this.rain.setWind(wind.x, wind.z);
+    const mean = WEATHER[this.weather].speed;
+    setSceneWind(wind.x, wind.z, WEATHER[this.weather].sway / Math.max(1e-3, (mean[0] + mean[1]) / 2));
+  }
+
+  /**
+   * Rain darkens and glosses the court, pit fill, lawn and scenery (people,
+   * trees and anything already shiny keep their own look). Idempotent: every
+   * material remembers its dry look.
+   */
+  private applyWetness() {
+    if (!this.pits) return;
+    const wet = WEATHER[this.weather].wet;
+    const roots: THREE.Object3D[] = [...this.courts.values(), this.pits[0].mesh, this.pits[1].mesh, this.env.group];
+    const seen = new Set<THREE.Material>();
+    for (const root of roots)
+      root.traverse((o) => {
+        if (!(o instanceof THREE.Mesh) || o instanceof THREE.InstancedMesh) return;
+        for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+          if (!(m instanceof THREE.MeshStandardMaterial) || seen.has(m) || m.transparent) continue;
+          seen.add(m);
+          let d = this.dry.get(m);
+          if (!d) {
+            if (!wet || m.metalness > 0.5 || m.roughness < 0.3) continue;
+            d = { color: m.color.clone(), roughness: m.roughness };
+            this.dry.set(m, d);
+          }
+          m.color.copy(d.color);
+          m.roughness = d.roughness;
+          if (wet) {
+            m.color.multiplyScalar(0.72);
+            m.roughness = d.roughness * 0.55;
+          }
+        }
+      });
   }
 
   get venue(): VenueId {
@@ -308,6 +375,7 @@ export class Stage {
       this.pits[end] = new SandPit(end, stakeZ(end), kind === 'sand' ? this.maps.sand : this.maps.clay, kind, this.pitCell);
       this.scene.add(this.pits[end].mesh);
     }
+    this.applyWetness();
     this.particles.setSandColor(kind === 'sand' ? new THREE.Color(0.77, 0.64, 0.46) : new THREE.Color(0.46, 0.5, 0.53));
   }
 
@@ -653,6 +721,7 @@ export class Stage {
     this.env.update(simDt, this.clock);
     for (const p of this.pitchers) p.update(simDt);
     this.particles.update(simDt);
+    if (this.rain.mesh.visible) this.rain.update(simDt, this.camera);
     this.pits[0].update();
     this.pits[1].update();
   }

@@ -3,6 +3,7 @@ import type { PitchDistance } from '../core/constants';
 import type { Grip, Loadout } from '../core/equipment';
 import { scoreInning, type InningScore, type ScoringMode, type ShoeResult } from '../core/scoring';
 import type { PitMaterial } from '../physics/physicsWorld';
+import type { Weather } from '../physics/weather';
 import type { VenueId } from '../render/venues';
 
 export interface PlayerInfo {
@@ -32,6 +33,8 @@ export interface MatchConfig {
   time: TimeOfDay;
   /** Where the game is played (older saves have none: the championship grounds). */
   venue?: VenueId;
+  /** Wind and rain (older saves and rooms have none: calm). */
+  weather?: Weather;
 }
 
 export interface PlayerStats {

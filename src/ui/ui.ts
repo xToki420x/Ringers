@@ -16,6 +16,8 @@ import { canFullscreen, layout, tapWord, toggleFullscreen } from './layout';
 import { MAX_MEMBERS, normalizeCode, validCode, type Room, type RoomState } from '../net/room';
 import type { MatchConfig } from '../game/match';
 import { VENUE_IDS, VENUES, venueOf, type VenueId } from '../render/venues';
+import { WEATHER, WEATHER_IDS, weatherOf, type Weather } from '../physics/weather';
+import { WindHud, type WindReading } from './windHud';
 
 export interface UIActions {
   data: SaveData;
@@ -265,10 +267,16 @@ export class UI {
           { value: 'sunset', label: 'Sunset' },
           { value: 'night', label: 'Lights' },
         ], q.time, (v) => (q.time = v as typeof q.time))),
+        this.weatherSection(q.weather, (v) => (q.weather = v)),
         this.gripSection(),
         h('button', { class: 'btn primary center', style: 'margin-top:auto', onclick: () => { this.a.tap('confirm'); this.a.persist(); this.a.startQuickMatch(); } }, svg(icons.play), 'Pitch'),
       ),
     );
+  }
+
+  /** Weather picker (Quick Match, practice and new rooms share it). */
+  private weatherSection(value: Weather, pick: (v: Weather) => void, label = 'Weather'): HTMLElement {
+    return h('div', { class: 'section' }, h('div', { class: 'label' }, label), seg(WEATHER_IDS.map((id) => ({ value: id, label: WEATHER[id].name, sub: WEATHER[id].blurb })), weatherOf(value), pick));
   }
 
   /** Venue cards: name, number of courts and a line about the place. */
@@ -609,7 +617,7 @@ export class UI {
       );
     })));
     const cfg = st.cfg;
-    const fmtLabel = `${VENUES[venueOf(cfg.venue)].name} · ${cfg.mode === 'cancellation' ? `Cancellation to ${cfg.target}` : `Count-all, ${cfg.target} shoes`} · ${cfg.distance} ft · ${cfg.pit === 'sand' ? 'sand' : 'blue clay'} · ${cfg.time}`;
+    const fmtLabel = `${VENUES[venueOf(cfg.venue)].name} · ${cfg.mode === 'cancellation' ? `Cancellation to ${cfg.target}` : `Count-all, ${cfg.target} shoes`} · ${cfg.distance} ft · ${cfg.pit === 'sand' ? 'sand' : 'blue clay'} · ${cfg.time}${weatherOf(cfg.weather) === 'calm' ? '' : ` · ${WEATHER[weatherOf(cfg.weather)].name.toLowerCase()}`}`;
     if (r.isHost && !playing) {
       const set = (patch: Partial<MatchConfig>) => this.a.onlineConfig({ ...cfg, ...patch });
       out.push(
@@ -628,6 +636,8 @@ export class UI {
         seg([{ value: 'sand', label: 'Sand' }, { value: 'clay', label: 'Blue Clay' }], cfg.pit, (v) => set({ pit: v as 'sand' | 'clay' })),
         h('div', { style: 'height:8px' }),
         seg([{ value: 'morning', label: 'Morning' }, { value: 'afternoon', label: 'Afternoon' }, { value: 'sunset', label: 'Sunset' }, { value: 'night', label: 'Night' }], cfg.time, (v) => set({ time: v as MatchConfig['time'] })),
+        h('div', { style: 'height:8px' }),
+        seg(WEATHER_IDS.map((id) => ({ value: id, label: WEATHER[id].name })), weatherOf(cfg.weather), (v) => set({ weather: v })),
       );
     } else out.push(h('div', { class: 'label', style: 'margin-top:14px' }, 'Game'), h('div', { class: 'panel', style: 'font-size:13px;color:var(--muted)' }, fmtLabel));
     const canStart = r.isHost && !playing && st.queue.length >= 2;
@@ -902,6 +912,18 @@ export class UI {
     const label = m.progressLabel();
     const [a, b] = label.split(' · ');
     this.centerEl.replaceChildren(h('b', null, a), b ? h('span', null, b) : h('span', null, m.config.mode === 'countall' ? 'Count-all' : 'Cancellation'));
+  }
+
+  private windHud: WindHud | null = null;
+
+  /** Wind gauge for the throw being lined up (null hides it). */
+  wind(r: WindReading | null) {
+    if (!this.windHud) {
+      if (!r) return;
+      this.windHud = new WindHud();
+      this.hud.append(this.windHud.el);
+    }
+    this.windHud.set(r);
   }
 
   hint(text: string | null) {

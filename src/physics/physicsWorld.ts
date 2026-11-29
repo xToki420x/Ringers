@@ -2,6 +2,7 @@ import { Quaternion, Vector3 } from 'three';
 import { BOX, GRAVITY, HALF_COURT, PIT, STAKE } from '../core/constants';
 import { shoeTraits, type Loadout } from '../core/equipment';
 import { shoeGeometry, type ShoeGeometry } from '../core/shoeShape';
+import { windAccel, type Wind } from './weather';
 
 /**
  * Purpose-built rigid-body simulation for horseshoe pitching.
@@ -31,6 +32,17 @@ export const PIT_TUNING: Record<PitMaterial, PitTuning> = {
   sand: { sink: 0.011, dragH: 5200, dragV: 2600, friction: 0.85 },
   clay: { sink: 0.0045, dragH: 34000, dragV: 12000, friction: 1.15 },
 };
+
+/**
+ * Rain-soaked fill is heavier and packs: shoes plow into it harder and grip
+ * it better, so they bounce and slide less. Wet clay is already dead and
+ * only gets a little stickier.
+ */
+export function wetTuning(pit: PitMaterial): PitTuning {
+  const t = PIT_TUNING[pit];
+  const k = pit === 'sand' ? 1 : 0.35;
+  return { sink: t.sink * (1 - 0.15 * k), dragH: t.dragH * (1 + 0.45 * k), dragV: t.dragV * (1 + 0.35 * k), friction: t.friction * (1 + 0.12 * k) };
+}
 
 export interface StakeInfo {
   end: 0 | 1;
@@ -108,6 +120,7 @@ interface StaticCapsule {
 }
 
 const tmp9 = new Float64Array(9);
+const windTmp: [number, number, number] = [0, 0, 0];
 
 function quatToMat(x: number, y: number, z: number, w: number, m: Float64Array) {
   const x2 = x + x, y2 = y + y, z2 = z + z;
@@ -331,9 +344,15 @@ export class PhysicsWorld {
   private eventsOut: ContactEvent[] = [];
   /** Substeps used by the last step (diagnostics). */
   lastSubsteps = 1;
+  /** Air velocity over the court for the throw in flight (still air: no aerodynamic force at all). */
+  wind: Wind = { x: 0, z: 0 };
 
-  constructor(readonly pit: PitMaterial = 'sand') {
-    this.tuning = PIT_TUNING[pit];
+  constructor(
+    readonly pit: PitMaterial = 'sand',
+    /** Rain: the pit fill is wet. */
+    readonly wet = false,
+  ) {
+    this.tuning = wet ? wetTuning(pit) : PIT_TUNING[pit];
     this.stakes = [makeStake(0), makeStake(1)];
     this.buildCourt();
   }
@@ -439,9 +458,11 @@ export class PhysicsWorld {
 
   private substep(h: number) {
     const bodies = [...this.shoes.values()];
+    const windy = this.wind.x !== 0 || this.wind.z !== 0;
     for (const b of bodies) {
       if (b.sleeping) continue;
       b.vy -= GRAVITY * h;
+      if (windy && b.touching.size === 0) this.applyWind(b, h);
       b.updateDerived();
       this.applySand(b, h);
     }
@@ -553,6 +574,14 @@ export class PhysicsWorld {
       b.wx = b.wy = b.wz = 0;
       b.updateDerived();
     }
+  }
+
+  /** The moving air's push on a shoe in flight. */
+  private applyWind(b: ShoeBody, h: number) {
+    windAccel(b.vx, b.vy, b.vz, this.wind, b.invMass, windTmp);
+    b.vx += windTmp[0] * h;
+    b.vy += windTmp[1] * h;
+    b.vz += windTmp[2] * h;
   }
 
   /** Plowing resistance of the loose pit fill. */
