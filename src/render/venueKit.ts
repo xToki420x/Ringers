@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { COURT_EDGE } from './court';
 import type { Lighting } from './environment';
 import type { Crowd, Scoreboard } from './venueStands';
 import { flat } from './geo';
@@ -36,10 +37,14 @@ export interface VenueScene {
   update(dt: number, time: number): void;
 }
 
-/** Lawn ground plus grass blades for a venue (both follow the venue's courts). */
+/** Lawn ground plus grass blades for a venue (both follow the venue's courts; no blade grows through the court edging). */
 export function buildGround(ctx: VenueContext, style: GrassStyle, group: THREE.Group, opts: Omit<GrassOptions, 'style' | 'courts'> = {}): Grass {
   group.add(buildLawn(ctx.grass, ctx.q, { style, size: 240, courts: ctx.courts }));
-  const grass = new Grass(ctx.q, { style, courts: ctx.courts, ...opts });
+  const onEdging = (x: number, z: number) =>
+    Math.abs(z) < COURT_EDGE.halfLength + 0.04 && ctx.courts.some((cx) => Math.abs(Math.abs(x - cx) - COURT_EDGE.x) < COURT_EDGE.width / 2 + 0.035);
+  const extra = opts.blocked;
+  const blocked = extra ? (x: number, z: number) => onEdging(x, z) || extra(x, z) : onEdging;
+  const grass = new Grass(ctx.q, { style, courts: ctx.courts, ...opts, blocked });
   group.add(grass.mesh);
   return grass;
 }
