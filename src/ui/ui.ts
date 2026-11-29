@@ -18,6 +18,9 @@ import type { MatchConfig } from '../game/match';
 import { VENUE_IDS, VENUES, venueOf, type VenueId } from '../render/venues';
 import { WEATHER, WEATHER_IDS, weatherOf, type Weather } from '../physics/weather';
 import { WindHud, type WindReading } from './windHud';
+import { announcer } from '../audio/announcer';
+import { atFinal, careerComplete, currentTier, formatLabel, gameLabel, lockHint, rewardInfo, rivalOpponent, roundLabel, tierById, tierStatus, TIERS, type Reward, type Tier } from '../game/career';
+import { isUnlocked } from '../game/unlocks';
 
 export interface UIActions {
   data: SaveData;
@@ -41,6 +44,10 @@ export interface UIActions {
   /** Show the player's pitcher in this look behind the locker-room panel (null: back to the menu). */
   previewLook(look: PitcherLook | null): void;
   previewVenue(id: VenueId): void;
+  startCareerMatch(): void;
+  enterCareerFinal(): void;
+  restartCareerTier(): void;
+  celebrateTier(id: string): void;
   room: Room | null;
   inviteCode: string;
   onlineCreate(): Promise<void>;
@@ -60,6 +67,20 @@ export function inviteUrl(code: string): string {
 
 const IN_PER_M = 1 / 0.0254;
 
+/** Icons for the career screens (same stroke style as dom.ts). */
+const IC = (path: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
+const careerIcons = {
+  ladder: IC('<path d="M7 2v20M17 2v20M7 6h10M7 11h10M7 16h10"/>'),
+  lock: IC('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>'),
+  check: IC('<path d="M5 12.5l4.5 4.5L19 7"/>'),
+  cross: IC('<path d="M7 7l10 10M17 7L7 17"/>'),
+  venue: IC('<path d="M12 21s-7-6.2-7-11.5a7 7 0 0114 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>'),
+  outfit: IC('<path d="M8 3l-5 3 2 5 3-1v11h8V10l3 1 2-5-5-3c-.5 1.7-2 3-4 3s-3.5-1.3-4-3z"/>'),
+  finish: IC('<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/>'),
+  mic: IC('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>'),
+};
+const rewardIcon = (r: Reward) => (r.kind === 'shoe' ? icons.shoe : careerIcons[r.kind]);
+
 /** Layer for dialogs and toasts (scaled with the interface on big screens). */
 const overlayRoot = () => document.getElementById('overlay') ?? document.getElementById('app')!;
 
@@ -72,6 +93,7 @@ export class UI {
   private replayEl: HTMLElement;
   private badgeEl: HTMLElement;
   private readoutEl: HTMLElement;
+  private captionEl: HTMLElement;
   private sheetEl: HTMLElement | null = null;
   private pcards: [HTMLElement, HTMLElement];
   private centerEl: HTMLElement;
@@ -86,6 +108,8 @@ export class UI {
     this.calloutEl = h('div', { class: 'callout' });
     this.hintEl = h('div', { class: 'hint' });
     this.readoutEl = h('div', { class: 'readout' });
+    this.captionEl = h('div', { class: 'caption' });
+    announcer.onCaption = (text) => this.caption(text);
     this.replayEl = h('button', { class: 'replay-btn hidden' }, svg(icons.play), 'Instant replay');
     this.badgeEl = h('div', { class: 'replay-badge hidden' }, h('i'), 'Replay');
     this.zoomBtn = h('button', { class: 'iconbtn', 'aria-label': 'Zoom', onclick: () => this.zoomBtn.classList.toggle('on', this.a.toggleZoom()) }, svg(icons.zoom));
@@ -93,6 +117,7 @@ export class UI {
       h('div', { class: 'scorebar' }, this.pcards[0], this.centerEl, this.pcards[1]),
       h('div', { class: 'hud-buttons' }, h('button', { class: 'iconbtn', 'aria-label': 'Pause', onclick: () => this.a.pause() }, svg(icons.pause)), this.zoomBtn),
       this.calloutEl,
+      this.captionEl,
       this.readoutEl,
       this.replayEl,
       this.badgeEl,
@@ -198,13 +223,13 @@ export class UI {
         h(
           'div',
           { class: 'menu' },
-          btn('Quick Match', icons.play, () => this.quickMatch(), 'vs. the tour', true),
+          btn('Career', careerIcons.ladder, () => this.career(), this.careerTagline(), true),
+          btn('Quick Match', icons.play, () => this.quickMatch(), 'vs. the tour'),
           btn(t ? 'Championship' : 'World Championship', icons.trophy, () => this.tournamentHub(), t ? stageLabel(t) : '64-pitcher field'),
           btn('Play Online', icons.users, () => this.online(), 'rooms with friends'),
           btn('Practice', icons.target, () => this.a.startPractice(), 'free pitching'),
           btn('Pro Shop', icons.bag, () => this.shop(), 'models · weights · colors'),
           btn('Locker Room', icons.users, () => this.locker(), 'look · hair · outfit'),
-          btn('Career', icons.chart, () => this.career()),
           h(
             'div',
             { style: 'display:grid;grid-template-columns:1fr 1fr;gap:10px' },
@@ -279,19 +304,28 @@ export class UI {
     return h('div', { class: 'section' }, h('div', { class: 'label' }, label), seg(WEATHER_IDS.map((id) => ({ value: id, label: WEATHER[id].name, sub: WEATHER[id].blurb })), weatherOf(value), pick));
   }
 
-  /** Venue cards: name, number of courts and a line about the place. */
+  /** Venue cards: name, number of courts and a line about the place. Venues still to be won show how to win them. */
   private venuePicker(value: VenueId, pick: (v: VenueId) => void): HTMLElement {
     const cards = h('div', { class: 'cards venues' });
     const render = (on: VenueId) =>
       cards.replaceChildren(
-        ...VENUE_IDS.map((id) => {
+        // Venues the player can pick first, then the ones still to be won.
+        ...[...VENUE_IDS].sort((x, y) => Number(!isUnlocked(this.a.data, 'venue', x)) - Number(!isUnlocked(this.a.data, 'venue', y))).map((id) => {
           const v = VENUES[id];
+          const locked = !isUnlocked(this.a.data, 'venue', id);
+          const choose = () => {
+            this.a.tap();
+            if (locked) return this.toast(lockHint('venue', id), 2600);
+            pick(id);
+            render(id);
+          };
           return h(
             'div',
-            { class: `card venue${on === id ? ' on' : ''}`, onclick: () => { this.a.tap(); pick(id); render(id); } },
-            h('div', { class: 'nm' }, v.name),
+            { class: `card venue${on === id ? ' on' : ''}${locked ? ' locked' : ''}`, onclick: choose },
+            h('div', { class: 'nm' }, v.name, locked ? svg(careerIcons.lock) : null),
             h('div', { class: 'courts' }, v.courts === 1 ? '1 court' : `${v.courts} courts`),
             h('div', { class: 'sub' }, v.blurb),
+            locked ? h('div', { class: 'lock-hint' }, lockHint('venue', id)) : null,
           );
         }),
       );
@@ -314,11 +348,16 @@ export class UI {
     const l: Loadout = { ...d.loadout, color: [...d.loadout.color] };
     const panel = h('div', { class: 'shop-panel' });
     let equipBtn: HTMLButtonElement;
+    /** Why these shoes can't be equipped yet, if they can't. */
+    const lockedBy = () =>
+      !isUnlocked(d, 'shoe', l.model) ? lockHint('shoe', l.model) : !isUnlocked(d, 'finish', l.finish) ? lockHint('finish', l.finish) : null;
     const refreshEquip = () => {
       const equipped = sameLoadout(d.loadout, l);
-      equipBtn.className = `btn ${equipped ? '' : 'primary'} center`;
-      equipBtn.disabled = equipped;
-      equipBtn.textContent = equipped ? 'Equipped' : 'Equip these shoes';
+      const locked = lockedBy();
+      equipBtn.className = `btn ${equipped || locked ? '' : 'primary'} center${locked ? ' locked-btn' : ''}`;
+      equipBtn.disabled = equipped || !!locked;
+      if (locked) equipBtn.replaceChildren(svg(careerIcons.lock), locked);
+      else equipBtn.textContent = equipped ? 'Equipped' : 'Equip these shoes';
     };
     const colorSection = (): HTMLElement => {
       const swatch = h('div', { class: 'color-now' });
@@ -395,11 +434,13 @@ export class UI {
       });
       panel.replaceChildren(
         h('div', { class: 'brand-head' }, h('div', { class: 'bn' }, model.name), h('div', { class: 'hd' }, `${model.hardness} steel`)),
+        ...(isUnlocked(d, 'shoe', l.model) ? [] : [h('div', { class: 'lock-banner' }, svg(careerIcons.lock), lockHint('shoe', l.model))]),
         h('div', { class: 'tagline' }, model.tagline),
         h('div', { class: 'label' }, 'Model'),
         h('div', { class: 'chips', style: 'margin-bottom:12px' }, ...(Object.keys(MODELS) as ModelId[]).map((m) =>
           h('button', {
-            class: m === l.model ? 'on' : '',
+            class: `${m === l.model ? 'on' : ''}${isUnlocked(d, 'shoe', m) ? '' : ' locked'}`,
+            title: isUnlocked(d, 'shoe', m) ? undefined : lockHint('shoe', m),
             onclick: () => {
               if (m === l.model) return;
               // A new model arrives in its factory colours.
@@ -409,7 +450,7 @@ export class UI {
               this.a.tap();
               render();
             },
-          }, MODELS[m].name),
+          }, isUnlocked(d, 'shoe', m) ? null : svg(careerIcons.lock), MODELS[m].name),
         )),
         h('div', { class: 'label' }, 'Weight'),
         h('div', { class: 'chips', style: 'margin-bottom:12px' }, ...(Object.keys(WEIGHTS) as WeightId[]).map((w) =>
@@ -418,7 +459,11 @@ export class UI {
         colorSection(),
         h('div', { class: 'label' }, 'Finish'),
         h('div', { class: 'chips', style: 'margin-bottom:6px' }, ...(Object.keys(FINISHES) as FinishId[]).map((f) =>
-          h('button', { class: f === l.finish ? 'on' : '', onclick: () => { l.finish = f; this.a.tap(); this.a.previewLoadout(l); render(); } }, FINISHES[f].name),
+          h('button', {
+            class: `${f === l.finish ? 'on' : ''}${isUnlocked(d, 'finish', f) ? '' : ' locked'}`,
+            title: isUnlocked(d, 'finish', f) ? undefined : lockHint('finish', f),
+            onclick: () => { l.finish = f; this.a.tap(); this.a.previewLoadout(l); render(); },
+          }, isUnlocked(d, 'finish', f) ? null : svg(careerIcons.lock), FINISHES[f].name),
         )),
         h('div', { class: 'bars' },
           ...([['Catch', r.catch], ['Hold', r.hold], ['Stability', r.stability], ['Deadness', r.deadness], ['Control', r.control]] as [string, number][]).flatMap(([k, v]) => [
@@ -661,12 +706,137 @@ export class UI {
     }
   }
 
-  career() {
+  // -------------------------------------------------------------- career
+
+  /** The title menu's line under Career: where the player stands. */
+  private careerTagline(): string {
+    const l = this.a.data.ladder;
+    const t = currentTier(l);
+    return t ? `Tier ${l.cleared + 1} · ${t.name}` : 'World Champion';
+  }
+
+  /** The career ladder (current tier, next opponent, rewards) and the career stats. */
+  career(tab: 'ladder' | 'stats' = 'ladder') {
+    this.a.setMenuBackdrop('orbit');
+    const tabs = h('div', { class: 'tabs' }, ...(['ladder', 'stats'] as const).map((k) =>
+      h('button', { class: k === tab ? 'on' : '', onclick: () => { this.a.tap(); this.career(k); } }, k === 'ladder' ? 'Ladder' : 'Stats'),
+    ));
+    this.mount('career', h('div', { class: 'screen dim career-screen' },
+      topbar('Career', () => { this.a.tap('back'); this.title(); }),
+      tabs,
+      tab === 'ladder' ? this.ladderView() : this.statsView(),
+    ));
+    if (tab === 'ladder' && this.a.data.ladder.reveal) this.careerReveal();
+  }
+
+  private ladderView(): HTMLElement {
+    const l = this.a.data.ladder;
+    const tier = currentTier(l);
+    const rungs = TIERS.map((t, i) => {
+      const state = i < l.cleared ? 'done' : i === l.cleared ? 'now' : 'ahead';
+      return h('div', { class: `rung ${state}` },
+        h('div', { class: 'rung-num' }, state === 'done' ? svg(careerIcons.check) : state === 'ahead' ? svg(careerIcons.lock) : String(i + 1)),
+        h('div', { class: 'rung-body' },
+          h('div', { class: 'rung-name' }, t.name),
+          h('div', { class: 'rung-sub' }, `${t.place} · ${formatLabel(t)}`),
+        ),
+        h('div', { class: 'rung-rewards' }, ...t.rewards.filter((r) => rewardInfo(r)).map((r) => h('span', { title: rewardInfo(r)!.name }, svg(rewardIcon(r))))),
+      );
+    });
+    return h('div', null,
+      tier ? this.tierHero(tier) : this.championHero(),
+      h('div', { class: 'round-title' }, 'The ladder'),
+      h('div', { class: 'ladder' }, ...rungs.reverse()),
+      h('p', { class: 'career-note' }, 'Rivals are rated for your Difficulty setting. Every tier you win unlocks its rewards for Quick Match, the Pro Shop and your wardrobe.'),
+    );
+  }
+
+  /** The tier being played: what it is, how far along, who's next and what winning it brings. */
+  private tierHero(tier: Tier): HTMLElement {
+    const d = this.a.data;
+    const l = d.ladder;
+    const index = TIERS.indexOf(tier);
+    const st = tierStatus(tier, l.results);
+    const facts = [formatLabel(tier), gameLabel(tier), tier.game.pit === 'clay' ? 'Blue clay' : 'Sand pits'];
+    const head = [
+      h('div', { class: 'tier-eyebrow' }, `Tier ${index + 1} of ${TIERS.length}`, h('span', null, tier.place)),
+      h('div', { class: 'tier-name' }, tier.name),
+      h('div', { class: 'tier-blurb' }, tier.blurb),
+      h('div', { class: 'tier-facts' }, ...facts.map((f) => h('span', null, f))),
+    ];
+    const rewards = h('div', { class: 'tier-rewards' },
+      h('div', { class: 'label' }, 'Win it to unlock'),
+      h('div', { class: 'reward-chips' }, ...tier.rewards.map((r) => {
+        const info = rewardInfo(r);
+        return info ? h('div', { class: 'reward-chip' }, svg(rewardIcon(r)), h('span', null, h('small', null, info.kind), info.name)) : null;
+      })),
+    );
+    if (tier.format === 'championship') {
+      const t = d.tournament;
+      const live = !!t && t.stage !== 'done';
+      const entered = live && !!t?.career;
+      const go = () => {
+        this.a.tap('confirm');
+        if (live && !entered) this.ask('Withdraw from your current championship to enter as a qualifier?', 'Enter', () => this.a.enterCareerFinal());
+        else this.a.enterCareerFinal();
+      };
+      return h('div', { class: 'panel tier-hero final' }, ...head,
+        h('div', { class: 'tier-callout' }, entered ? `In progress · ${stageLabel(t!)}` : 'You’ve qualified. The whole world is waiting.'),
+        rewards,
+        h('button', { class: 'btn primary center', onclick: go }, svg(icons.trophy), entered ? 'Continue the championship' : 'Enter the World Championship'),
+      );
+    }
+    const steps = tier.rivals.map((r, i) => {
+      const result = tier.format === 'gauntlet' ? (i < st.wins ? true : undefined) : l.results[i];
+      const state = result === true ? 'won' : result === false ? 'lost' : i === st.next && st.state === 'open' ? 'next' : '';
+      const label = tier.format === 'knockout' ? roundLabel(tier, Array(i).fill(true)) : r.name.split(' ')[0];
+      return h('div', { class: `step ${state}` },
+        h('i', null, state === 'won' ? svg(careerIcons.check) : state === 'lost' ? svg(careerIcons.cross) : String(i + 1)),
+        h('span', null, label),
+      );
+    });
+    const record = tier.format === 'league' ? `${st.wins}–${st.losses} · need ${tier.winsNeeded} wins` : tier.format === 'gauntlet' && st.losses ? `${st.losses} rematch${st.losses === 1 ? '' : 'es'}` : '';
+    let next: HTMLElement;
+    if (st.state === 'out') {
+      next = h('div', { class: 'tier-callout bad' }, tier.format === 'league' ? `Pennant lost at ${st.wins}–${st.losses}. The new season starts from game one.` : `Knocked out in the ${roundLabel(tier, Array(st.wins).fill(true)).toLowerCase()}. Enter again from the first round.`);
+    } else {
+      const opp = rivalOpponent(tier, st.next, d.settings.difficulty);
+      next = h('div', { class: 'next-up' },
+        h('div', { class: 'label' }, `Next · ${roundLabel(tier, l.results)}`),
+        h('div', { class: 'vs' },
+          h('div', null, h('div', { class: 'who', style: 'color:var(--p0)' }, d.name), h('div', { class: 'meta' }, `${GRIPS[d.grip].short} · ${MODELS[d.loadout.model].name}`)),
+          h('div', { class: 'x' }, 'VS'),
+          h('div', null, h('div', { class: 'who', style: 'color:var(--p1)' }, opp.name), h('div', { class: 'meta' }, `${opp.hometown} · ${opp.rating.toFixed(0)}% ringers`)),
+        ),
+      );
+    }
+    return h('div', { class: 'panel tier-hero' }, ...head,
+      h('div', { class: 'steps' }, ...steps),
+      record ? h('div', { class: 'tier-record' }, record) : null,
+      next,
+      rewards,
+      st.state === 'out'
+        ? h('button', { class: 'btn primary center', onclick: () => { this.a.tap('confirm'); this.a.restartCareerTier(); this.career(); } }, svg(icons.play), tier.format === 'league' ? 'Start a new season' : 'Enter again')
+        : h('button', { class: 'btn primary center', onclick: () => { this.a.tap('confirm'); this.a.startCareerMatch(); } }, svg(icons.play), 'Pitch'),
+    );
+  }
+
+  /** Career complete. */
+  private championHero(): HTMLElement {
+    return h('div', { class: 'panel tier-hero champion' },
+      h('div', { class: 'champ-badge' }, svg(icons.trophy)),
+      h('div', { class: 'tier-eyebrow', style: 'justify-content:center' }, 'Career complete'),
+      h('div', { class: 'tier-name', style: 'text-align:center' }, 'World Champion'),
+      h('div', { class: 'tier-blurb', style: 'text-align:center' }, 'From the backyard to the top of the world. Every venue, shoe and outfit is yours.'),
+      h('button', { class: 'btn primary center', onclick: () => { this.a.tap('confirm'); this.tournamentHub(); } }, svg(icons.trophy), 'Defend your title'),
+    );
+  }
+
+  private statsView(): HTMLElement {
     const c = this.a.data.career;
     const pct = c.shoes ? (100 * c.ringers) / c.shoes : 0;
     const stat = (v: string, k: string) => h('div', { class: 'stat' }, h('div', { class: 'v' }, v), h('div', { class: 'k' }, k));
-    this.mount('career', h('div', { class: 'screen dim' },
-      topbar('Career', () => { this.a.tap('back'); this.title(); }),
+    return h('div', null,
       h('div', { class: 'stats' },
         stat(`${pct.toFixed(1)}%`, 'Ringer percentage'),
         stat(String(c.games ? `${c.wins}–${c.games - c.wins}` : '0–0'), 'Won – lost'),
@@ -680,7 +850,40 @@ export class UI {
         stat(c.practiceShoes ? `${((100 * c.practiceRingers) / c.practiceShoes).toFixed(1)}%` : '—', 'Practice ringer %'),
       ),
       h('p', { style: 'color:var(--muted);font-size:12px;margin-top:16px;line-height:1.5' }, 'Ringer percentage is the stat pitchers are classed by. The world’s best pitch above 80%; a solid league pitcher sits between 30% and 50%.'),
+    );
+  }
+
+  /** The celebration for a tier just won: what it unlocked and what's next. */
+  careerReveal() {
+    const l = this.a.data.ladder;
+    const tier = l.reveal ? tierById(l.reveal) : undefined;
+    if (!tier || overlayRoot().querySelector('.modal[data-kind="reveal"]')) return;
+    const final = careerComplete(l) && tier === TIERS[TIERS.length - 1];
+    const next = currentTier(l);
+    const items = tier.rewards.map((r) => ({ r, info: rewardInfo(r) })).filter((x) => x.info);
+    const colors = ['#ffd56a', '#f29b1c', '#4ade80', '#6cc3ff', '#ef476f', '#fff'];
+    const confetti = h('div', { class: 'confetti' }, ...Array.from({ length: 28 }, (_, i) =>
+      h('i', { style: `left:${(i * 37) % 100}%;background:${colors[i % colors.length]};animation-delay:${((i * 13) % 20) / 20}s;animation-duration:${2.2 + ((i * 7) % 10) / 10}s` }),
     ));
+    const modal = h('div', { class: 'modal reveal', 'data-kind': 'reveal' }, h('div', { class: 'panel reveal-panel' },
+      confetti,
+      h('div', { class: 'reveal-badge' }, svg(icons.trophy)),
+      h('div', { class: 'reveal-eyebrow' }, final ? 'Career complete' : 'Tier won'),
+      h('div', { class: 'reveal-title' }, final ? 'World Champion' : tier.name),
+      items.length ? h('div', { class: 'label', style: 'text-align:center;margin:16px 0 10px' }, 'Unlocked') : null,
+      h('div', { class: 'reveal-items' }, ...items.map(({ r, info }, i) =>
+        h('div', { class: `reveal-item ${r.kind}`, style: `animation-delay:${0.5 + i * 0.25}s` },
+          h('div', { class: 'ri-icon' }, svg(rewardIcon(r))),
+          h('div', null, h('div', { class: 'ri-kind' }, info!.kind), h('div', { class: 'ri-name' }, info!.name)),
+        ),
+      )),
+      next
+        ? h('div', { class: 'reveal-next' }, h('small', null, 'Next up'), `${next.name} · ${next.place}`)
+        : h('div', { class: 'reveal-next' }, h('small', null, tier.name), 'From the backyard to the top of the world'),
+      h('button', { class: 'btn primary center', onclick: () => { modal.remove(); this.a.tap('confirm'); if (this.current === 'career') this.career(); } }, 'Continue'),
+    ));
+    overlayRoot().append(modal);
+    this.a.celebrateTier(tier.id);
   }
 
   settings(back: () => void) {
@@ -711,7 +914,8 @@ export class UI {
       h('div', { class: 'panel' },
         row('Name', 'Shown on the scoreboard', name),
         row('Pitching hand', 'Mirrors your delivery', seg([{ value: 1, label: 'Right' }, { value: -1, label: 'Left' }], s.hand, (v) => { s.hand = v as 1 | -1; save(); })),
-        row('Volume', 'Effects and crowd', vol),
+        row('Volume', 'Effects, crowd and announcer', vol),
+        row('Announcer', announcer.voiced ? 'Match commentary, spoken and captioned' : 'Match commentary captions (no voice on this device)', toggle(s.announcer, (v) => { s.announcer = v; save(); })),
         layout.coarse ? row('Haptics', 'Vibration on release and ringers', toggle(s.haptics, (v) => { s.haptics = v; save(); })) : null,
         row('Aim guides', 'Power zone and stroke guide', toggle(s.guides, (v) => { s.guides = v; save(); })),
         row('Slow motion', 'Slow down shoes arriving at the stake', toggle(s.slowmo, (v) => { s.slowmo = v; save(); })),
@@ -777,6 +981,7 @@ export class UI {
           h('div', { style: 'font:700 22px var(--head);text-transform:uppercase' }, 'The full field'),
           h('p', { style: 'color:var(--muted);font-size:14px;line-height:1.5' }, '64 pitchers. Sixteen round-robin pools of four — win your pool or finish second to reach the 32-pitcher championship bracket. Five more wins and the title is yours.'),
           h('p', { style: 'color:var(--muted);font-size:13px;line-height:1.5' }, 'Games are NHPA count-all: every ringer is 3, every shoe in count is 1.'),
+          atFinal(d.ladder) ? h('p', { style: 'color:var(--gold);font-size:13px;line-height:1.5;margin-bottom:0' }, 'You’ve qualified on the career ladder: win this and you complete your career.') : null,
         ),
         h('div', { class: 'section' }, h('div', { class: 'label' }, 'Game length'), seg([
           { value: 20, label: '20 shoes', sub: '10 innings' },
@@ -806,7 +1011,7 @@ export class UI {
     } else if (next) {
       const opp = opponentOf(t, next);
       cta = h('div', { class: 'panel', style: 'margin-bottom:12px' },
-        h('div', { class: 'label' }, stageLabel(t)),
+        h('div', { class: 'label' }, t.career ? `Career final · ${stageLabel(t)}` : stageLabel(t)),
         h('div', { class: 'vs' },
           h('div', null, h('div', { class: 'who', style: 'color:var(--p0)' }, d.name), h('div', { class: 'meta' }, `Seed ${t.entrants[HUMAN_ID].seed}`)),
           h('div', { class: 'x' }, 'VS'),
@@ -924,6 +1129,12 @@ export class UI {
       this.hud.append(this.windHud.el);
     }
     this.windHud.set(r);
+  }
+
+  /** The announcer's line, shown under the scoreboard. */
+  caption(text: string | null) {
+    if (text) this.captionEl.replaceChildren(svg(careerIcons.mic), h('span', null, text));
+    this.captionEl.classList.toggle('on', !!text);
   }
 
   hint(text: string | null) {

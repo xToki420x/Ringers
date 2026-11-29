@@ -1,15 +1,16 @@
 import type { PitchDistance } from '../core/constants';
-import { DEFAULT_LOADOUT, MODELS, sanitizeLoadout, type Grip, type Loadout } from '../core/equipment';
+import { factoryLoadout, FINISHES, sanitizeLoadout, type Grip, type Loadout } from '../core/equipment';
 import type { ScoringMode } from '../core/scoring';
 import type { Difficulty } from '../input/throwControl';
 import type { PitMaterial } from '../physics/physicsWorld';
 import { sanitizeCharacter, type CharacterId } from '../render/characters';
 import type { PitcherLook } from '../render/pitcher';
 import type { Quality } from '../render/textures';
-import { DEFAULT_VENUE, VENUE_IDS, venueOf, type VenueId } from '../render/venues';
+import { venueOf, type VenueId } from '../render/venues';
 import { weatherOf, type Weather } from '../physics/weather';
+import { newLadder, sanitizeLadder, STARTING_UNLOCKS, TIERS, type Ladder } from './career';
 import { OUTFITS } from './cosmetics';
-import type { Unlocks } from './unlocks';
+import { playableVenue, UNLOCK_KINDS, type Unlocks } from './unlocks';
 import type { TimeOfDay } from './match';
 import type { Tournament } from './tournament';
 
@@ -25,6 +26,8 @@ export interface Settings {
   fastAi: boolean;
   /** The pitcher you play as. */
   character: CharacterId;
+  /** Spoken commentary and its captions. */
+  announcer: boolean;
 }
 
 export interface Career {
@@ -56,8 +59,14 @@ export interface QuickPrefs {
   weather: Weather;
 }
 
+/**
+ * Version 2 added the career ladder: shoes and venues it awards became
+ * locked (version 1 saves keep whatever they were using; see load()).
+ */
+export const SAVE_VERSION = 2;
+
 export interface SaveData {
-  version: 1;
+  version: typeof SAVE_VERSION;
   name: string;
   settings: Settings;
   loadout: Loadout;
@@ -66,10 +75,12 @@ export interface SaveData {
   quick: QuickPrefs;
   tournament: Tournament | null;
   seenTutorial: boolean;
-  /** Shoes, venues and outfits the player has earned (see unlocks.ts). */
+  /** Shoes, venues, outfits and finishes the player has earned (see unlocks.ts). */
   unlocked: Unlocks;
   /** Locker-room customisation of each character (checked with playerLook before use). */
   looks: Partial<Record<CharacterId, PitcherLook>>;
+  /** Career ladder progress (see career.ts). */
+  ladder: Ladder;
 }
 
 const KEY = 'ringers.save.v1';
@@ -86,30 +97,55 @@ function defaultQuality(): Quality {
 
 export function defaults(): SaveData {
   return {
-    version: 1,
+    version: SAVE_VERSION,
     name: 'You',
-    settings: { volume: 0.8, haptics: true, hand: 1, difficulty: 'amateur', guides: true, quality: defaultQuality(), metric: false, slowmo: true, fastAi: false, character: 'cody' },
-    loadout: { ...DEFAULT_LOADOUT, color: [...DEFAULT_LOADOUT.color] },
+    settings: { volume: 0.8, haptics: true, hand: 1, difficulty: 'amateur', guides: true, quality: defaultQuality(), metric: false, slowmo: true, fastAi: false, character: 'cody', announcer: true },
+    // New players start in the backyard with the one shoe they own.
+    loadout: factoryLoadout(STARTING_UNLOCKS.shoe[0]),
     grip: 'flip',
     career: {
       games: 0, wins: 0, shoes: 0, ringers: 0, doubles: 0, inCount: 0, countPoints: 0, bestRingerPct: 0,
       longestRingerStreak: 0, titles: 0, tournaments: 0, practiceShoes: 0, practiceRingers: 0,
     },
-    quick: { opponent: 1, mode: 'cancellation', target: 21, distance: 40, pit: 'sand', time: 'afternoon', venue: DEFAULT_VENUE, weather: 'calm' },
+    quick: { opponent: 1, mode: 'cancellation', target: 21, distance: 40, pit: 'sand', time: 'afternoon', venue: STARTING_UNLOCKS.venue[0], weather: 'calm' },
     tournament: null,
     seenTutorial: false,
     unlocked: defaultUnlocks(),
     looks: {},
+    ladder: newLadder(),
   };
 }
 
-/** Everything that is not earned on the career ladder. */
+/** What a new player has: everything the career ladder doesn't award, plus the starting shoe and venues. */
 export function defaultUnlocks(): Unlocks {
+  const earned = (kind: keyof Unlocks) => new Set(TIERS.flatMap((t) => t.rewards.filter((r) => r.kind === kind).map((r) => r.id)));
+  const finishes = earned('finish');
   return {
-    shoe: Object.keys(MODELS),
-    venue: [...VENUE_IDS],
+    shoe: [...STARTING_UNLOCKS.shoe],
+    venue: [...STARTING_UNLOCKS.venue],
     outfit: OUTFITS.filter((o) => o.unlock === 'free').map((o) => o.id),
+    finish: Object.keys(FINISHES).filter((f) => !finishes.has(f)),
   };
+}
+
+/**
+ * Items the player has earned. A version 1 save predates the ladder (its
+ * lists, if any, held everything), so it starts from the defaults; whatever
+ * the player has equipped and their chosen venue always stay theirs.
+ */
+function migrateUnlocks(d: SaveData, s: Partial<SaveData>, loadout: Loadout, venue: VenueId): Unlocks {
+  const pre = (s.version ?? 1) < SAVE_VERSION;
+  const saved = (s.unlocked ?? {}) as Partial<Unlocks>;
+  const merged = {} as Unlocks;
+  for (const kind of UNLOCK_KINDS) {
+    const keep = pre && kind !== 'outfit' ? [] : (saved[kind] ?? []).filter((x): x is string => typeof x === 'string');
+    merged[kind] = [...new Set([...d.unlocked[kind], ...keep])];
+  }
+  const grant = (kind: keyof Unlocks, id: string) => merged[kind].includes(id) || merged[kind].push(id);
+  grant('shoe', loadout.model);
+  grant('finish', loadout.finish);
+  if (pre) grant('venue', venue);
+  return merged;
 }
 
 export function load(): SaveData {
@@ -120,22 +156,24 @@ export function load(): SaveData {
     const s = JSON.parse(raw) as Partial<SaveData>;
     // Shoes saved before the current catalogue are mapped onto it.
     if (s.tournament?.entrants) for (const e of Object.values(s.tournament.entrants)) e.loadout = sanitizeLoadout(e.loadout);
-    return {
+    const loadout = s.loadout ? sanitizeLoadout(s.loadout) : d.loadout;
+    // Saves from before venues (or naming one no longer offered) play at the championship grounds.
+    const venue = venueOf(s.quick?.venue);
+    const data: SaveData = {
       ...d,
       ...s,
+      version: SAVE_VERSION,
       settings: { ...d.settings, ...(s.settings ?? {}), character: sanitizeCharacter(s.settings?.character) },
       career: { ...d.career, ...(s.career ?? {}) },
-      // Saves from before venues (or naming one no longer offered) play at the championship grounds.
       // Saves from before weather (or with an unknown one) play in calm air.
-      quick: { ...d.quick, ...(s.quick ?? {}), venue: venueOf(s.quick?.venue), weather: weatherOf(s.quick?.weather) },
-      loadout: sanitizeLoadout(s.loadout),
+      quick: { ...d.quick, ...(s.quick ?? {}), venue, weather: weatherOf(s.quick?.weather) },
+      loadout,
       tournament: s.tournament && s.tournament.version === 1 ? s.tournament : null,
-      unlocked: {
-        shoe: [...new Set([...d.unlocked.shoe, ...(s.unlocked?.shoe ?? [])])],
-        venue: [...new Set([...d.unlocked.venue, ...(s.unlocked?.venue ?? [])])],
-        outfit: [...new Set([...d.unlocked.outfit, ...(s.unlocked?.outfit ?? [])])],
-      },
+      unlocked: migrateUnlocks(d, s, loadout, venue),
+      ladder: sanitizeLadder(s.ladder),
     };
+    data.quick.venue = playableVenue(data);
+    return data;
   } catch {
     return d;
   }

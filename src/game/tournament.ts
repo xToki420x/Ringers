@@ -68,6 +68,8 @@ export interface Tournament {
   bracketRound: number;
   champion?: string;
   humanEliminated: boolean;
+  /** Entered from the top of the career ladder: winning it completes the career. */
+  career?: boolean;
 }
 
 export interface Standing {
@@ -86,14 +88,15 @@ function newGame(id: string, a: string, b: string): TGame {
   return { id, a, b, played: false, scoreA: 0, scoreB: 0, ringersA: 0, ringersB: 0, shoesA: 0, shoesB: 0 };
 }
 
-export function createTournament(human: PlayerInfo, config: MatchConfig, seed = Date.now() % 1e9, name = 'World Horseshoe Championship'): Tournament {
+/** `strength` scales the field's ratings (the career eases them for harder difficulties). */
+export function createTournament(human: PlayerInfo, config: MatchConfig, seed = Date.now() % 1e9, name = 'World Horseshoe Championship', strength = 1): Tournament {
   const rng = mulberry32(seed);
   // Ratings by tier, descending (63 AI pitchers).
   const ratings: number[] = [];
   for (let i = 0; i < FIELD_SIZE - 1; i++) {
     const f = i / (FIELD_SIZE - 2);
     const r = 90 - 72 * Math.pow(f, 0.85) + (rng() - 0.5) * 6;
-    ratings.push(Math.max(10, Math.min(92, r)));
+    ratings.push(Math.max(10, Math.min(92, r)) * strength);
   }
   ratings.sort((x, y) => y - x);
   const entrants: Record<string, Entrant> = {};
