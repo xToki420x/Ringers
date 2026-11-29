@@ -62,26 +62,21 @@ describe('weather model', () => {
 });
 
 describe('wind in flight', () => {
-  it('calm air reproduces the physics exactly as before weather', () => {
-    // Rest states recorded with the engine before weather existed.
-    const before = [
-      [0.00021092330966666545, 0.002741758663957626, 6.086484342502757, 0.00616114814139429, -0.03525567951255204, -0.00021034166658097936, -0.9993593112950273],
-      [0.1626053502752286, 0.0027416289710102755, 5.754430493375217, -0.0008770245647767705, -0.9896964933724505, -0.006101018635458234, 0.1430484512527053],
-      [-0.04957263831732592, 0.002741503085329725, 5.989443615339592, -0.005639151532884404, -0.40294381289391384, -0.0024856525199487543, 0.9152039691522615],
-      [-0.8361294402051805, 0.01774218947404909, 5.600698091952535, -0.0038440839166020984, 0.7834802677501413, 0.004823808590060676, 0.6213860506446016],
-      [-0.032770061137760736, 0.00924173886953133, 5.7080802960651225, 0.004819532082759907, 0.6226585027434082, 0.003843710842792209, -0.7824694159894031],
-      [-0.005986651870255758, 0.009241540883467679, 6.127527926607763, -0.0058873375991644675, 0.2962244054694994, 0.0018225233824249185, 0.9550984866854075],
-    ];
-    const rng = mulberry32(2024);
-    let k = 0;
-    for (const pit of ['sand', 'clay'] as const)
-      for (let i = 0; i < 3; i++) {
-        const w = new PhysicsWorld(pit);
-        w.wind = throwWind('calm', 5, i);
-        w.addShoe(1, 0, DEFAULT_LOADOUT, planRelease(delivery(1, i === 2 ? 'turn134' : 'flip'), randomError(1, rng)).state);
-        for (let s = 0; s < 480 * 6 && !w.allAtRest(); s++) w.step();
-        expect(w.shoes.get(1)!.restState()).toEqual(before[k++]);
-      }
+  it('calm air reproduces the physics exactly as with no weather at all', () => {
+    const rest = (calm: boolean) => {
+      const rng = mulberry32(2024);
+      const out: number[][] = [];
+      for (const pit of ['sand', 'clay'] as const)
+        for (let i = 0; i < 3; i++) {
+          const w = new PhysicsWorld(pit);
+          if (calm) w.wind = throwWind('calm', 5, i);
+          w.addShoe(1, 0, DEFAULT_LOADOUT, planRelease(delivery(1, i === 2 ? 'turn134' : 'flip'), randomError(1, rng)).state);
+          for (let s = 0; s < 480 * 6 && !w.allAtRest(); s++) w.step();
+          out.push(w.shoes.get(1)!.restState());
+        }
+      return out;
+    };
+    expect(rest(true)).toEqual(rest(false));
   });
 
   it('a strong crosswind drifts a 40 ft pitch by several inches, never feet', () => {
@@ -124,7 +119,7 @@ describe('wind in flight', () => {
 
 describe('rain', () => {
   it('wet sand holds a skidding shoe sooner', () => {
-    const err = { ...ZERO_ERROR, power: -0.03 };
+    const err = { ...ZERO_ERROR, power: -0.012 };
     const dry = fly({ x: 0, z: 0 }, err);
     const wet = fly({ x: 0, z: 0 }, err, delivery(), true);
     expect(wet.rest.z - wet.touch.z).toBeLessThan(dry.rest.z - dry.touch.z);

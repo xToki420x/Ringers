@@ -31,9 +31,10 @@ export const STAKE = {
   buried: 10 * IN,
 } as const;
 
+/** Pit as on the regulation court diagram: 3 ft wide, 4 ft long (NHPA allows 43–72 in). */
 export const PIT = {
   width: 36 * IN,
-  length: 60 * IN,
+  length: 48 * IN,
 } as const;
 
 export const BOX = {
