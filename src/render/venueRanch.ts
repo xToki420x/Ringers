@@ -272,7 +272,7 @@ function lights(b: Batch, m: Mats): THREE.Vector3[] {
 }
 
 /**
- * Sagebrush clumps, prickly pear and barrel cactus scattered over the
+ * Sagebrush clumps and prickly pear scattered over the
  * dry grass, clear of the court, the buildings and the drive.
  */
 function desertPlants(b: Batch, m: Mats, q: VenueContext['q']) {
@@ -303,16 +303,13 @@ function desertPlants(b: Batch, m: Mats, q: VenueContext['q']) {
         const h = size * (0.2 + 0.7 * (1 - rr / size) * (0.5 + 0.5 * r()));
         sage.push(puffy(new THREE.IcosahedronGeometry(size * (0.26 + r() * 0.14), 0).scale(1, 0.75, 1).rotateY(r() * 3).rotateX(r() * 3).translate(x + Math.cos(a2) * rr, h, z + Math.sin(a2) * rr), V(x, -size * 0.3, z)));
       }
-    } else if (r() < 0.7) {
+    } else {
       // Prickly pear: flat oval pads on pads.
       const pads = 4 + Math.floor(r() * 4);
       for (let k = 0; k < pads; k++) {
         const pad = new THREE.SphereGeometry(0.17, 7, 5).scale(1, 1.25, 0.32).rotateZ((r() - 0.5) * 0.9).rotateY(r() * Math.PI);
         cactus.push(pad.translate(x + (r() - 0.5) * 0.5, 0.18 + (k > 2 ? 0.3 : 0) + r() * 0.08, z + (r() - 0.5) * 0.5));
       }
-    } else {
-      // Barrel cactus: a squat ribbed drum.
-      cactus.push(new THREE.CylinderGeometry(0.17, 0.22, 0.45, 12, 1).translate(x, 0.22, z), new THREE.SphereGeometry(0.17, 12, 4, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.5, 1).translate(x, 0.44, z));
     }
   }
   b.add(m.sage, sage);
