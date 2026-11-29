@@ -60,7 +60,8 @@ describe('save migration', () => {
   test('a chosen venue is kept, an unknown one is replaced', async () => {
     expect((await loadWith({ version: 1, quick: { venue: 'lakeside' } })).quick.venue).toBe('lakeside');
     expect((await loadWith({ version: 1, quick: { venue: 'volcano' } })).quick.venue).toBe('championship');
-    expect((await loadWith(null)).quick.venue).toBe('championship');
+    // New players start their career in the backyard.
+    expect((await loadWith(null)).quick.venue).toBe('backyard');
   });
 });
 

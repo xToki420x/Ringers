@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GRIPS, MODELS, factoryLoadout, sanitizeLoadout, type Loadout } from '../core/equipment';
 import { formatDistance, judgeShoe, type ShoeResult } from '../core/scoring';
 import { PIT } from '../core/constants';
+import { announcer, Commentary } from '../audio/announcer';
 import { haptic, sfx } from '../audio/sfx';
 import { ThrowControl, type Gesture } from '../input/throwControl';
 import { PHYSICS_DT, PhysicsWorld, stakeZ, type ContactEvent } from '../physics/physicsWorld';
@@ -14,10 +15,12 @@ import { applyShoeLook, createShoeMesh } from '../render/shoeMesh';
 import { UI, type UIActions } from '../ui/ui';
 import { layout, toggleFullscreen, updateLayout } from '../ui/layout';
 import { aiDeliveryError } from './ai';
+import { atFinal, careerResultLine, completeTier, currentTier, DIFFICULTY_STRENGTH, occasion, recordCareerMatch, restartTier, rivalOpponent, roundLabel, tierById, tierMatchConfig, tierStatus, TIERS } from './career';
 import { Match, ringerPct, type MatchConfig, type PlayerInfo } from './match';
 import { buildOfName, EXHIBITION_OPPONENTS } from './roster';
 import { load, resetSave, save, type SaveData } from './save';
-import { advance, createTournament, HUMAN_ID, nextHumanGame, opponentOf, recordHumanGame, stageLabel } from './tournament';
+import { advance, createTournament, HUMAN_ID, nextHumanGame, opponentOf, recordHumanGame, stageLabel, type Tournament } from './tournament';
+import { playableVenue } from './unlocks';
 import { Room, type Member, type RoomState, type SnapMsg, type ThrowMsg } from '../net/room';
 
 type Phase =
@@ -51,6 +54,7 @@ interface LiveShoe {
 type Session =
   | { kind: 'quick' }
   | { kind: 'tournament'; gameId: string }
+  | { kind: 'career'; tier: string }
   | { kind: 'practice' }
   | { kind: 'online' };
 
@@ -76,6 +80,7 @@ export class App implements UIActions {
   readonly ui: UI;
   readonly control: ThrowControl;
   physics = new PhysicsWorld('sand');
+  private readonly commentary = new Commentary(announcer);
   phase: Phase = 'menu';
   private phaseT = 0;
   private paused = false;
@@ -160,6 +165,7 @@ export class App implements UIActions {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         sfx.suspend();
+        announcer.stop();
         if (this.inGame() && !this.paused) this.pause();
       } else sfx.resume();
     });
@@ -207,6 +213,8 @@ export class App implements UIActions {
   applySettings() {
     const s = this.data.settings;
     sfx.setVolume(s.volume);
+    announcer.enabled = s.announcer;
+    announcer.volume = s.volume;
     this.control.difficulty = s.difficulty;
     this.control.showGuides = s.guides;
   }
@@ -251,7 +259,7 @@ export class App implements UIActions {
 
   /** The venue the title screen shows: the player's chosen one. */
   private menuVenue(): VenueId {
-    return venueOf(this.data.quick.venue);
+    return playableVenue(this.data);
   }
 
   /** Applause scaled to the venue's audience, and the spectators jumping up where there are any. */
@@ -313,7 +321,7 @@ export class App implements UIActions {
   startQuickMatch() {
     const q = this.data.quick;
     const opp = EXHIBITION_OPPONENTS[q.opponent] ?? EXHIBITION_OPPONENTS[0];
-    const cfg: MatchConfig = { mode: q.mode, target: q.target, distance: q.distance, pit: q.pit, time: q.time, venue: q.venue };
+    const cfg: MatchConfig = { mode: q.mode, target: q.target, distance: q.distance, pit: q.pit, time: q.time, venue: playableVenue(this.data) };
     this.beginMatch({ kind: 'quick' }, cfg, { ...opp }, `${opp.hometown}`);
   }
 
@@ -333,10 +341,77 @@ export class App implements UIActions {
   newTournament() {
     const q = this.data.quick;
     const cfg: MatchConfig = { mode: 'countall', target: q.mode === 'countall' ? q.target : 20, distance: 40, pit: 'sand', time: 'afternoon', venue: 'championship' };
-    this.data.tournament = createTournament(this.human(), cfg);
+    this.enterTournament(cfg);
+  }
+
+  /** A World Championship entered while on the ladder's last rung is the career final, its field rated for the player's difficulty. */
+  private enterTournament(cfg: MatchConfig) {
+    const career = atFinal(this.data.ladder);
+    const t: Tournament = createTournament(this.human(), cfg, undefined, undefined, career ? DIFFICULTY_STRENGTH[this.data.settings.difficulty] : 1);
+    if (career) t.career = true;
+    this.data.tournament = t;
     this.data.career.tournaments++;
     this.persist();
     this.ui.tournamentHub();
+  }
+
+  // ------------------------------------------------------------- career
+
+  /** Play the next match of the current career tier. */
+  startCareerMatch() {
+    const l = this.data.ladder;
+    const tier = currentTier(l);
+    if (!tier || tier.format === 'championship') return;
+    if (tierStatus(tier, l.results).state === 'out') restartTier(l);
+    const st = tierStatus(tier, l.results);
+    const opp = rivalOpponent(tier, st.next, this.data.settings.difficulty);
+    this.persist();
+    this.beginMatch({ kind: 'career', tier: tier.id }, tierMatchConfig(tier, this.data.quick.distance), opp, `${tier.name} · ${roundLabel(tier, l.results)}`);
+  }
+
+  /** Enter the World Championship as the career final (withdrawing from any other one in progress). */
+  enterCareerFinal() {
+    const tier = currentTier(this.data.ladder);
+    if (!tier || tier.format !== 'championship') return;
+    const t = this.data.tournament;
+    if (t?.career && t.stage !== 'done') {
+      this.ui.tournamentHub();
+      return;
+    }
+    this.enterTournament({ ...tierMatchConfig(tier, 40), venue: 'championship' });
+  }
+
+  /** Start a lost league or knockout over from its first match. */
+  restartCareerTier() {
+    restartTier(this.data.ladder);
+    this.persist();
+  }
+
+  /** The reward reveal for a tier just won is on screen: cheer, announce it and mark it seen. */
+  celebrateTier(id: string) {
+    const i = TIERS.findIndex((t) => t.id === id);
+    if (i < 0) return;
+    sfx.ringerChime(true);
+    this.crowdCheer(1.2, 1.2);
+    this.commentary.tierWon(this.data.name, TIERS[i].spoken, TIERS[i + 1]?.name ?? null);
+    if (this.data.ladder.reveal === id) this.data.ladder.reveal = null;
+    this.persist();
+  }
+
+  /** How the announcer introduces this match. */
+  private matchOccasion(): string {
+    const s = this.session;
+    if (s?.kind === 'career') {
+      const tier = tierById(s.tier);
+      return tier ? occasion(tier, this.data.ladder.results) : '';
+    }
+    const t = this.data.tournament;
+    if (s?.kind === 'tournament' && t) {
+      if (t.stage === 'pools') return 'pool play at the World Championship';
+      const round = stageLabel(t);
+      return round === 'Championship' ? 'the World Championship final' : `the World Championship ${round.toLowerCase()}`;
+    }
+    return '';
   }
 
   simulateTournament() {
@@ -520,7 +595,7 @@ export class App implements UIActions {
 
   startPractice() {
     const q = this.data.quick;
-    const cfg: MatchConfig = { mode: 'cancellation', target: 999, distance: q.distance, pit: q.pit, time: q.time, venue: q.venue };
+    const cfg: MatchConfig = { mode: 'cancellation', target: 999, distance: q.distance, pit: q.pit, time: q.time, venue: playableVenue(this.data) };
     this.session = { kind: 'practice' };
     this.players = [this.human(), this.human()];
     this.castPitchers();
@@ -567,6 +642,7 @@ export class App implements UIActions {
     this.updateScoreboards();
     const sub = (p: PlayerInfo) => `${GRIPS[p.grip].name} · ${MODELS[p.loadout.model].name}`;
     this.ui.versus([players[0].name, players[1].name], subs ?? [sub(players[0]), sub(players[1])], subtitle);
+    this.commentary.matchStart([players[0].name, players[1].name], VENUES[venueOf(cfg.venue)].name, this.matchOccasion(), cfg.mode === 'cancellation' ? `first to ${cfg.target}` : `${cfg.target} shoes each`);
     this.setPhase('intro');
     // Fly-in over the court.
     const z = stakeZ(this.match.targetEnd);
@@ -587,6 +663,7 @@ export class App implements UIActions {
   }
 
   private endSession() {
+    announcer.stop();
     this.control.setEnabled(false);
     this.ui.showHud(false);
     this.ui.clearTags();
@@ -1138,6 +1215,7 @@ export class App implements UIActions {
     // Knock-offs: a ringer that was there before isn't any more.
     const knocked = before.some((b, i) => b.ringer && !results[i].ringer);
     const pairRinger = results.filter((x, i) => x.ringer && this.live[i].owner === owner && i >= idx - 1).length;
+    const onTop = r.ringer && results.some((x, i) => i < idx && x.ringer && this.live[i].owner !== owner);
     let big = '', sub = '', plain = false, cheer = 0;
     if (r.foul) {
       big = 'Foul';
@@ -1146,7 +1224,6 @@ export class App implements UIActions {
       this.removeFoulShoe(idx);
     } else if (r.ringer) {
       const double = pairRinger === 2 && this.isSecondOfPair();
-      const onTop = results.some((x, i) => i < idx && x.ringer && this.live[i].owner !== owner);
       big = double ? 'Double Ringer!' : 'Ringer!';
       sub = onTop ? 'On top!' : shoe.stakeHits === 0 ? 'Dead ringer' : '3 points';
       cheer = double ? 1.6 : 1;
@@ -1172,6 +1249,13 @@ export class App implements UIActions {
       cheer = Math.max(cheer, 0.8);
     }
     this.ui.callout(big, sub, plain, this.isAiTurnFast() ? 900 : 1600);
+    if (this.match && !r.foul) {
+      const name = this.players![owner].name;
+      if (r.ringer && pairRinger === 2 && this.isSecondOfPair()) this.commentary.shoe(name, 'double');
+      else if (knocked) this.commentary.shoe(name, 'knockoff');
+      else if (r.ringer) this.commentary.shoe(name, onTop ? 'ontop' : 'ringer');
+      else if (r.leaner) this.commentary.shoe(name, 'leaner');
+    }
     this.replayable = !this.isAiTurnFast() && !r.foul && (r.ringer || r.leaner || knocked || shoe.stakeHits > 0) && this.recFrames.length > 30;
     if (this.replayable) this.ui.replayButton(() => this.startReplay());
     if (cheer > 0) {
@@ -1257,6 +1341,7 @@ export class App implements UIActions {
     this.ui.sheet(this.ui.inningSheet(rec, names, this.data.settings.metric, () => this.continueAfterSummary()));
     this.ui.updateScore(this.match, names);
     this.updateScoreboards();
+    this.commentary.inning(this.match);
     if (this.online && this.room?.isHost) this.room.updateScore(this.online.mid, this.roomOrderScores(), this.match.progressLabel());
     const pts = Math.max(...rec.score.points);
     if (rec.score.points[0] > 0 && this.match.config.mode === 'cancellation') this.stage.env.crowd.cheer(0.3 + pts * 0.1);
@@ -1320,6 +1405,7 @@ export class App implements UIActions {
       c.countPoints += st.countPoints;
       if (st.shoes >= 20) c.bestRingerPct = Math.max(c.bestRingerPct, ringerPct(st));
     }
+    this.commentary.matchEnd(m, on ? on.local : 0);
     if (on && this.room && m.winner !== null) {
       const w = m.winner, result = { mid: on.mid, winner: on.ids[w], loser: on.ids[1 - w], score: this.roomOrderScores() };
       if (this.room.isHost) this.room.finishMatch(result.mid, result.winner, result.loser, result.score);
@@ -1345,23 +1431,38 @@ export class App implements UIActions {
         if (t.stage === 'done' && t.champion === HUMAN_ID) {
           c.titles++;
           extra = 'World Champion!';
+          if (t.career && atFinal(this.data.ladder)) completeTier(this.data);
         } else if (t.humanEliminated) extra = 'Eliminated';
         else extra = stageLabel(t);
       }
     }
+    if (s?.kind === 'career') extra = this.recordCareer(s.tier, m.winner === 0) ?? extra;
     this.persist();
     this.ui.gameOver(m, names, 0, () => {
       const kind = this.session?.kind;
       this.endSession();
       if (kind === 'tournament') this.ui.tournamentHub();
+      else if (kind === 'career') this.ui.career();
       else this.ui.title();
+      // A tier won (the career final included) shows off its rewards.
+      if (this.data.ladder.reveal && kind !== 'career') this.ui.careerReveal();
     }, extra);
+  }
+
+  /** Count a career match toward its tier; returns the line for the end-of-match screen. */
+  private recordCareer(tierId: string, won: boolean): string | undefined {
+    const tier = currentTier(this.data.ladder);
+    if (!tier || tier.id !== tierId) return undefined;
+    const st = recordCareerMatch(this.data, won);
+    return st ? careerResultLine(tier, st, won) : undefined;
   }
 
   private updateScoreboards() {
     if (!this.match || !this.players) return;
     const sub = this.match.progressLabel();
-    for (const sb of this.stage.env.scoreboards) sb.draw([this.players[0].name, this.players[1].name], this.match.scores, this.session?.kind === 'tournament' ? 'World Championship' : this.session?.kind === 'online' && this.room ? `Room ${this.room.code}` : 'Exhibition', sub);
+    const s = this.session;
+    const title = s?.kind === 'tournament' ? 'World Championship' : s?.kind === 'career' ? (tierById(s.tier)?.name ?? 'Career') : s?.kind === 'online' && this.room ? `Room ${this.room.code}` : 'Exhibition';
+    for (const sb of this.stage.env.scoreboards) sb.draw([this.players[0].name, this.players[1].name], this.match.scores, title, sub);
   }
 
   // ---------------------------------------------------------------- decor

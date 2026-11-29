@@ -66,12 +66,17 @@ export function makeOpponent(seed: number, rating: number): Opponent {
   };
 }
 
+/** A pitcher with a fixed name and billing; the seed picks their hand, grip and shoes. */
+export function namedOpponent(seed: number, rating: number, name: string, hometown: string): Opponent {
+  return { ...makeOpponent(seed, rating), name, hometown };
+}
+
 /** Opponents offered for an exhibition match, easiest first. */
 export const EXHIBITION_OPPONENTS: Opponent[] = [
-  { ...makeOpponent(11, 12), name: 'Gus Barlow', hometown: 'Backyard League' },
-  { ...makeOpponent(23, 28), name: 'Darlene Pruitt', hometown: 'County Fair Champ' },
-  { ...makeOpponent(37, 45), name: 'Walt Swenson', hometown: 'State Class B' },
-  { ...makeOpponent(41, 62), name: 'Marge Delaney', hometown: 'State Champion' },
-  { ...makeOpponent(59, 76), name: 'Hank Whitlock', hometown: 'World Class A' },
-  { ...makeOpponent(67, 88), name: '“Dead Center” Voss', hometown: 'Five-time World Champion' },
+  namedOpponent(11, 12, 'Gus Barlow', 'Backyard League'),
+  namedOpponent(23, 28, 'Darlene Pruitt', 'County Fair Champ'),
+  namedOpponent(37, 45, 'Walt Swenson', 'State Class B'),
+  namedOpponent(41, 62, 'Marge Delaney', 'State Champion'),
+  namedOpponent(59, 76, 'Hank Whitlock', 'World Class A'),
+  namedOpponent(67, 88, '“Dead Center” Voss', 'Five-time World Champion'),
 ];
