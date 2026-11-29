@@ -1749,6 +1749,10 @@ tr.adv td:first-child {
   width: 38px;
   height: 38px;
 }
+.tier-hero > .btn,
+.reveal-panel > .btn {
+  width: 100%;
+}
 .tier-hero.champion .btn {
   margin-top: 14px;
 }

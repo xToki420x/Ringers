@@ -296,7 +296,8 @@ export class UI {
     const cards = h('div', { class: 'cards venues' });
     const render = (on: VenueId) =>
       cards.replaceChildren(
-        ...VENUE_IDS.map((id) => {
+        // Venues the player can pick first, then the ones still to be won.
+        ...[...VENUE_IDS].sort((x, y) => Number(!isUnlocked(this.a.data, 'venue', x)) - Number(!isUnlocked(this.a.data, 'venue', y))).map((id) => {
           const v = VENUES[id];
           const locked = !isUnlocked(this.a.data, 'venue', id);
           const choose = () => {
@@ -843,8 +844,8 @@ export class UI {
     const modal = h('div', { class: 'modal reveal', 'data-kind': 'reveal' }, h('div', { class: 'panel reveal-panel' },
       confetti,
       h('div', { class: 'reveal-badge' }, svg(icons.trophy)),
-      h('div', { class: 'reveal-eyebrow' }, final ? 'World Champion' : 'Tier won'),
-      h('div', { class: 'reveal-title' }, tier.name),
+      h('div', { class: 'reveal-eyebrow' }, final ? 'Career complete' : 'Tier won'),
+      h('div', { class: 'reveal-title' }, final ? 'World Champion' : tier.name),
       items.length ? h('div', { class: 'label', style: 'text-align:center;margin:16px 0 10px' }, 'Unlocked') : null,
       h('div', { class: 'reveal-items' }, ...items.map(({ r, info }, i) =>
         h('div', { class: `reveal-item ${r.kind}`, style: `animation-delay:${0.5 + i * 0.25}s` },
@@ -854,7 +855,7 @@ export class UI {
       )),
       next
         ? h('div', { class: 'reveal-next' }, h('small', null, 'Next up'), `${next.name} · ${next.place}`)
-        : h('div', { class: 'reveal-next' }, h('small', null, 'Career complete'), 'From the backyard to the top of the world'),
+        : h('div', { class: 'reveal-next' }, h('small', null, tier.name), 'From the backyard to the top of the world'),
       h('button', { class: 'btn primary center', onclick: () => { modal.remove(); this.a.tap('confirm'); if (this.current === 'career') this.career(); } }, 'Continue'),
     ));
     overlayRoot().append(modal);

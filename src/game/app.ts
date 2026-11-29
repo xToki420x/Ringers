@@ -366,7 +366,7 @@ export class App implements UIActions {
     const st = tierStatus(tier, l.results);
     const opp = rivalOpponent(tier, st.next, this.data.settings.difficulty);
     this.persist();
-    this.beginMatch({ kind: 'career', tier: tier.id }, tierMatchConfig(tier, this.data.quick.distance), opp, `${tier.name} · ${roundLabel(tier, l.results)}`);
+    this.beginMatch({ kind: 'career', tier: tier.id }, tierMatchConfig(tier, this.data.quick.distance), opp, `${tier.name} · ${roundLabel(tier, l.results).replace(/ /g, '\u00a0')}`);
   }
 
   /** Enter the World Championship as the career final (withdrawing from any other one in progress). */
