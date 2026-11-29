@@ -1,4 +1,4 @@
-import type { CharacterId } from '../render/characters';
+import type { PitcherLook } from '../render/pitcher';
 import type { PitchDistance } from '../core/constants';
 import type { Grip, Loadout } from '../core/equipment';
 import { scoreInning, type InningScore, type ScoringMode, type ShoeResult } from '../core/scoring';
@@ -17,8 +17,8 @@ export interface PlayerInfo {
   /** AI: target ringer percentage. */
   rating?: number;
   hometown?: string;
-  /** The character this player pitches as (people); AI pitchers are cast by build. */
-  character?: CharacterId;
+  /** How this player's pitcher looks (people); computer pitchers get a look from their name. */
+  look?: PitcherLook;
 }
 
 export type TimeOfDay = 'morning' | 'afternoon' | 'sunset' | 'night';

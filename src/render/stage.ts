@@ -14,11 +14,11 @@ import { Environment } from './environment';
 import { Particles } from './particles';
 import { loadBody } from './humanBody';
 import { loadCharacterModels, type Build } from './characterModels';
-import { castLooks } from './characters';
+import { castLooks, CHARACTERS } from './characters';
 import { Pitcher, type PitcherLook } from './pitcher';
 import { SandPit } from './sandPit';
 import { createShoeMesh } from './shoeMesh';
-import { concreteMaps, woodMaps, type MapSet, type Quality } from './textures';
+import { concreteMaps, configureTextureDetail, woodMaps, type MapSet, type Quality } from './textures';
 import { sandMaps } from './sandTextures';
 import { grassMaps } from './lawnTextures';
 import { courtSlots, DEFAULT_VENUE, type VenueId } from './venues';
@@ -133,6 +133,9 @@ export class Stage {
     this.maxRatio = Math.min(window.devicePixelRatio || 1, quality === 'high' ? 2 : quality === 'medium' ? 1.5 : 1);
     this.ratio = this.maxRatio;
     this.renderer.setPixelRatio(this.ratio);
+    // PCs (mouse, several cores) on the top tier get sharper, higher-resolution textures.
+    const pc = window.matchMedia?.('(pointer: fine)').matches && (navigator.hardwareConcurrency ?? 4) >= 4;
+    configureTextureDetail(quality === 'high' && pc, this.renderer.capabilities.getMaxAnisotropy());
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.shadowMap.enabled = true;
@@ -188,7 +191,7 @@ export class Stage {
     progress(0.8, 'Suiting up the pitchers');
     await yieldFrame();
     this.models = await modelsP;
-    this.setCast(castLooks([{ character: 'cody' }, { build: 'female' }]));
+    this.setCast(castLooks([{ look: CHARACTERS.cody.look, name: 'Cody', build: 'male' }, { look: CHARACTERS.sarah.look, name: 'Sarah', build: 'female' }]));
     progress(0.85, 'Lighting the courts');
     await yieldFrame();
     this.setTimeOfDay('afternoon');

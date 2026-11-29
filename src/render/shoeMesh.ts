@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { FINISHES, MODELS, hsvToRgb, type Loadout, type ModelId, type WeightId } from '../core/equipment';
 import { polygonArea, shoeGeometry, type Calk, type ShoeGeometry, type Vec2 } from '../core/shoeShape';
-import { fbm } from './textures';
+import { fbm, textureAnisotropy } from './textures';
 
 /**
  * Builds a shoe mesh from the model's plan outline: the plate is the outline
@@ -351,7 +351,7 @@ function shoeTexture(model: ModelId, weight: WeightId): THREE.CanvasTexture {
   rc.putImageData(img, 0, 0);
   tex = new THREE.CanvasTexture(relief);
   tex.colorSpace = THREE.NoColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = textureAnisotropy();
   texCache.set(key, tex);
   return tex;
 }

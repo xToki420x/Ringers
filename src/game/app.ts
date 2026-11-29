@@ -6,7 +6,7 @@ import { haptic, sfx } from '../audio/sfx';
 import { ThrowControl, type Gesture } from '../input/throwControl';
 import { PHYSICS_DT, PhysicsWorld, stakeZ, type ContactEvent } from '../physics/physicsWorld';
 import { DEFAULT_ARC, planRelease, ZERO_ERROR, type DeliveryError, type ReleasePlan } from '../physics/throwModel';
-import { castLooks, sanitizeCharacter } from '../render/characters';
+import { baseLook, castLooks, playerLook, sanitizeLook } from '../render/characters';
 import { Pitcher } from '../render/pitcher';
 import { Stage } from '../render/stage';
 import { VENUES, venueOf, type VenueId } from '../render/venues';
@@ -17,6 +17,7 @@ import { aiDeliveryError } from './ai';
 import { Match, ringerPct, type MatchConfig, type PlayerInfo } from './match';
 import { buildOfName, EXHIBITION_OPPONENTS } from './roster';
 import { load, resetSave, save, type SaveData } from './save';
+import { isUnlocked } from './unlocks';
 import { advance, createTournament, HUMAN_ID, nextHumanGame, opponentOf, recordHumanGame, stageLabel } from './tournament';
 import { Room, type Member, type RoomState, type SnapMsg, type ThrowMsg } from '../net/room';
 
@@ -377,7 +378,7 @@ export class App implements UIActions {
   private lastOnlineMid = '';
 
   private member(): Member {
-    return { id: this.clientId, name: this.data.name, hand: this.data.settings.hand, grip: this.data.grip, loadout: this.data.loadout, character: this.data.settings.character };
+    return { id: this.clientId, name: this.data.name, hand: this.data.settings.hand, grip: this.data.grip, loadout: this.data.loadout, look: this.myLook() };
   }
 
   private roomEvents() {
@@ -449,7 +450,7 @@ export class App implements UIActions {
     const order: [string, string] = local === 1 ? [ids[1], ids[0]] : [ids[0], ids[1]];
     const info = (id: string): PlayerInfo => {
       const mb = r.member(id);
-      return { id, name: mb?.name ?? 'Pitcher', isHuman: id === me, remote: id !== me, hand: mb?.hand ?? 1, grip: mb?.grip ?? 'flip', loadout: sanitizeLoadout(mb?.loadout), character: mb?.character ? sanitizeCharacter(mb.character) : undefined };
+      return { id, name: mb?.name ?? 'Pitcher', isHuman: id === me, remote: id !== me, hand: mb?.hand ?? 1, grip: mb?.grip ?? 'flip', loadout: sanitizeLoadout(mb?.loadout), look: mb?.look ? sanitizeLook(mb.look, baseLook(mb.look.build === 'female' ? 'female' : 'male')) : undefined };
     };
     this.lastOnlineMid = st.match!.id;
     this.ui.clearScreens();
@@ -540,12 +541,18 @@ export class App implements UIActions {
   /** Dress the stage's two pitchers for the current players. */
   private castPitchers() {
     const p = this.players!;
-    const who = (i: 0 | 1) => ({ character: p[i].character, build: buildOfName(p[i].name) });
+    const who = (i: 0 | 1) => ({ look: p[i].look, name: p[i].name, build: p[i].look?.build ?? buildOfName(p[i].name) });
     this.stage.setCast(castLooks([who(0), who(1)]));
   }
 
+  /** The player's pitcher as customised in the locker room. */
+  myLook() {
+    const c = this.data.settings.character;
+    return playerLook(c, this.data.looks[c], (id) => isUnlocked(this.data, 'outfit', id));
+  }
+
   private human(): PlayerInfo {
-    return { id: HUMAN_ID, name: this.data.name, isHuman: true, hand: this.data.settings.hand, grip: this.data.grip, loadout: this.data.loadout, character: this.data.settings.character };
+    return { id: HUMAN_ID, name: this.data.name, isHuman: true, hand: this.data.settings.hand, grip: this.data.grip, loadout: this.data.loadout, look: this.myLook() };
   }
 
   private beginMatch(session: Session, cfg: MatchConfig, opp: PlayerInfo, subtitle: string) {

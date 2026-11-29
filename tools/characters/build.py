@@ -360,20 +360,27 @@ def vertex_normals(P, tris):
     return n / l
 
 
-def build_primitive(P, UV, faces, idx, wts, keep=None):
+def build_primitive(P, UV, faces, idx, wts, keep=None, tri_map=None):
     """GL arrays for faces (vertex/uv index pairs), splitting vertices at UV seams.
-    Normals are smooth across seams. Degenerate triangles are dropped."""
+    Normals are smooth across seams. Degenerate triangles are dropped. If
+    `tri_map` is a list it receives, per input triangle, its three GL indices
+    (None if dropped), so subsets can share these vertices."""
     tris = tri_faces(faces) if keep is None else [t for t, k in zip(tri_faces(faces), keep) if k]
     good = []
     for vs, uvs in tris:
         a, b, c = P[vs[0]], P[vs[1]], P[vs[2]]
-        if np.linalg.norm(np.cross(b - a, c - a)) > 1e-10:
-            good.append((vs, uvs))
-    N = vertex_normals(P, [t[0] for t in good])
+        ok = np.linalg.norm(np.cross(b - a, c - a)) > 1e-10
+        good.append((vs, uvs) if ok else None)
+    N = vertex_normals(P, [t[0] for t in good if t])
     key = {}
     pos, nor, uv, ji, jw, index = [], [], [], [], [], []
-    for vs, uvs in good:
-        for v, u in zip(vs, uvs):
+    for t in good:
+        if t is None:
+            if tri_map is not None:
+                tri_map.append(None)
+            continue
+        tri = []
+        for v, u in zip(*t):
             k = (v, u)
             if k not in key:
                 key[k] = len(pos)
@@ -382,7 +389,10 @@ def build_primitive(P, UV, faces, idx, wts, keep=None):
                 uv.append(UV[u])
                 ji.append(idx[v])
                 jw.append(wts[v])
-            index.append(key[k])
+            tri.append(key[k])
+        index.extend(tri)
+        if tri_map is not None:
+            tri_map.append(tri)
     return {
         'position': np.array(pos, dtype=np.float32), 'normal': np.array(nor, dtype=np.float32),
         'uv': np.array(uv, dtype=np.float32), 'joints': np.array(ji, dtype=np.uint16), 'weights': np.array(jw, dtype=np.float32),
@@ -434,10 +444,19 @@ class GLB:
         self.g['bufferViews'].append(v)
         return len(self.g['bufferViews']) - 1
 
-    def accessor(self, arr, kind, target=None, minmax=False):
-        ct = {np.float32: 5126, np.uint16: 5123, np.uint32: 5125, np.uint8: 5121}[arr.dtype.type]
-        bv = self.view(arr.tobytes(), target)
+    def accessor(self, arr, kind, target=None, minmax=False, normalized=False):
+        ct = {np.float32: 5126, np.uint16: 5123, np.uint32: 5125, np.uint8: 5121, np.int8: 5120}[arr.dtype.type]
+        if target == 34962 and arr.ndim == 2 and arr.itemsize * arr.shape[1] % 4:
+            # Vertex attributes must be 4-byte aligned per element: pad (e.g. byte normals to 4 bytes).
+            pad = (4 - arr.itemsize * arr.shape[1] % 4) // arr.itemsize
+            data = np.hstack([arr, np.zeros((len(arr), pad), arr.dtype)])
+            bv = self.view(data.tobytes(), target)
+            self.g['bufferViews'][bv]['byteStride'] = data.itemsize * data.shape[1]
+        else:
+            bv = self.view(arr.tobytes(), target)
         a = {'bufferView': bv, 'componentType': ct, 'count': len(arr), 'type': kind}
+        if normalized:
+            a['normalized'] = True
         if minmax:
             a['min'] = arr.min(0).tolist()
             a['max'] = arr.max(0).tolist()
@@ -447,8 +466,20 @@ class GLB:
     def image(self, data, mime):
         bv = self.view(data)
         self.g['images'].append({'bufferView': bv, 'mimeType': mime})
-        self.g['textures'].append({'sampler': 0, 'source': len(self.g['images']) - 1})
+        src = len(self.g['images']) - 1
+        if mime == 'image/webp':
+            for k in ('extensionsUsed', 'extensionsRequired'):
+                self.g.setdefault(k, [])
+                if 'EXT_texture_webp' not in self.g[k]:
+                    self.g[k].append('EXT_texture_webp')
+            self.g['textures'].append({'sampler': 0, 'extensions': {'EXT_texture_webp': {'source': src}}})
+        else:
+            self.g['textures'].append({'sampler': 0, 'source': src})
         return len(self.g['textures']) - 1
+
+    def webp(self, img, quality=82):
+        """A texture from a PIL image, stored as lossy WebP (alpha kept)."""
+        return self.image(png_bytes(img, 'WEBP', quality=quality, method=6), 'image/webp')
 
     def material(self, m):
         self.g['materials'].append(m)
@@ -471,9 +502,10 @@ class GLB:
 
 # ------------------------------------------------------------ characters
 
-CHARACTERS = {
-    'cody': {
-        # 32, 6'1", lean athletic, broad shoulders, strong forearms, square jaw.
+# Body shapes: MakeHuman macro and feature targets for each build.
+BUILDS = {
+    'male': {
+        # Lean athletic, 6'1", broad shoulders, strong forearms, square jaw.
         'gender': 1.0, 'age': 0.554, 'muscle': 0.7, 'weight': 0.45, 'height': 0.62, 'proportions': 0.8,
         'race': {'caucasian': 0.85, 'african': 0.05, 'asian': 0.1},
         'targets': {
@@ -483,19 +515,9 @@ CHARACTERS = {
             'eyebrows/eyebrows-trans-vert-less': 0.25, 'nose/nose-scale-horiz-decr': 0.15,
         },
         'height_m': 1.85,
-        'skin': 'skins/young_caucasian_male/textures/young_lightskinned_male_diffuse.png',
-        'skin_tint': (1.0, 0.96, 0.92),
-        'stubble': True,
-        'eyes': 'blue_eye.png',
-        'eyebrows': 'eyebrows/eyebrow001/eyebrow001.json',
-        'hair': 'hair/short04/short04.json',  # close crop: it sits under his cap
-        'clothes': [
-            {'proxy': 'clothes/male_casualsuit04/male_casualsuit04.json', 'split': 'shirt_pants'},
-            {'proxy': 'clothes/shoes02/shoes02.json', 'part': 'shoes'},
-        ],
     },
-    'sarah': {
-        # 28, 5'8", athletic, strong lower body, toned arms, heart-shaped face.
+    'female': {
+        # Athletic, 5'8", strong lower body, toned arms, heart-shaped face.
         'gender': 0.0, 'age': 0.523, 'muscle': 0.64, 'weight': 0.44, 'height': 0.55, 'proportions': 0.85,
         'cup': 0.5, 'firmness': 0.65,
         'race': {'caucasian': 0.5, 'african': 0.15, 'asian': 0.35},
@@ -506,17 +528,63 @@ CHARACTERS = {
             'breast/breast-point-min': 0.8, 'breast/breast-volume-vert-up': 0.2,
         },
         'height_m': 1.73,
-        'skin': 'skins/young_caucasian_female/textures/young_lightskinned_female_diffuse.png',
-        'skin_tint': (0.93, 0.82, 0.7),
+    },
+}
+
+# What each build can wear. Outfits list their garments: 'split' garments are
+# one-piece shirt-and-pants proxies divided by fabric panel; 'shirt-only'
+# keeps just the shirt panels; `clean` paints out printed logos and trims.
+WARDROBE = {
+    'male': {
+        'skins': {
+            'light': 'skins/young_caucasian_male/textures/young_lightskinned_male_diffuse.png',
+            'olive': 'skins/young_asian_male/textures/young_lightskinned_male_diffuse3.png',
+            'dark': 'skins/young_african_male/textures/young_darkskinned_male_diffuse.png',
+        },
+        'stubble': True,
+        'eyes': 'blue_eye.png',
+        'eyebrows': 'eyebrows/eyebrow001/eyebrow001.json',
+        'hair': {
+            'crop': 'hair/short04/short04.json',
+            'short': 'hair/short02/short02.json',
+            'classic': 'hair/short01/short01.json',
+            'swept': 'hair/short03/short03.json',
+        },
+        'shoes': 'clothes/shoes02/shoes02.json',
+        'outfits': {
+            'm-tee': [('clothes/male_casualsuit04/male_casualsuit04.json', 'split', True)],
+            'm-whitetee': [('clothes/male_casualsuit06/male_casualsuit06.json', 'split', True)],
+            'm-longsleeve': [('clothes/male_casualsuit01/male_casualsuit01.json', 'split', False)],
+            'm-plaid': [('clothes/male_casualsuit03/male_casualsuit03.json', 'split', False)],
+            'm-jacket': [('clothes/male_casualsuit05/male_casualsuit05.json', 'split', False)],
+            'm-overalls': [('clothes/male_casualsuit06/male_casualsuit06.json', 'shirt-only', True),
+                           ('clothes/male_worksuit01/male_worksuit01.json', 'overalls', True)],
+        },
+    },
+    'female': {
+        'skins': {
+            'light': 'skins/young_caucasian_female/textures/young_lightskinned_female_diffuse.png',
+            'olive': 'skins/young_asian_female/textures/young_lightskinned_female_diffuse3.png',
+            'dark': 'skins/young_african_female/textures/young_darkskinned_female_diffuse.png',
+        },
         'stubble': False,
         'eyes': 'brownlight_eye.png',
         'eyebrows': 'eyebrows/eyebrow010/eyebrow010.json',
-        'hair': 'hair/Braid01/Braid01.json',
-        'clothes': [
-            {'proxy': 'clothes/Tank_Top_01/Tank_Top_01.json', 'part': 'shirt'},
-            {'proxy': 'clothes/Tightjeans/Tightjeans.json', 'part': 'pants'},
-            {'proxy': 'clothes/shoes06/shoes06.json', 'part': 'shoes'},
-        ],
+        'hair': {
+            'braid': 'hair/Braid01/Braid01.json',
+            'ponytail': 'hair/ponytail01/ponytail01.json',
+            'bob': 'hair/bob01/bob01.json',
+            'long': 'hair/long01/long01.json',
+            'pixie': 'hair/short03/short03.json',
+        },
+        'shoes': 'clothes/shoes06/shoes06.json',
+        'outfits': {
+            'f-tank': [('clothes/Tank_Top_01/Tank_Top_01.json', 'shirt', False), ('clothes/Tightjeans/Tightjeans.json', 'pants', False)],
+            'f-tee': [('clothes/female_casualsuit01/female_casualsuit01.json', 'split', True)],
+            'f-shorts': [('clothes/female_casualsuit02/female_casualsuit02.json', 'split', True)],
+            'f-sport': [('clothes/female_sportsuit01/female_sportsuit01.json', 'split', True)],
+            'f-sleeveless': [('clothes/Sleeveless/Sleeveless.json', 'shirt', False), ('clothes/Tightjeans/Tightjeans.json', 'pants', False)],
+        },
     },
 }
 
@@ -570,60 +638,132 @@ def rest_pose_rots(V):
     return rots
 
 
-def recolour_suit(img):
-    """Male casual suit texture: paint out the chest print, keep fabric detail."""
-    a = np.asarray(img.convert('RGB')).astype(np.float64)
+def uv_islands(faces):
+    """Connected fabric panels: faces sharing a UV vertex belong together."""
+    parent = {}
+
+    def find(a):
+        while parent.setdefault(a, a) != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    for _, uvs, _ in faces:
+        uvs = list(uvs)
+        for u in uvs[1:]:
+            ra, rb = find(uvs[0]), find(u)
+            if ra != rb:
+                parent[ra] = rb
+    return [find(list(uvs)[0]) for _, uvs, _ in faces]
+
+
+LEG_BONES = {GAME_INDEX[n] for n in ('thighL', 'shinL', 'footL', 'thighR', 'shinR', 'footR')}
+TORSO_BONES = {GAME_INDEX[n] for n in ('spine', 'chest', 'neck', 'upperArmL', 'forearmL', 'upperArmR', 'forearmR')}
+BODY_GAME_BONE = np.array([MH_TO_GAME.get(int(i), 0) for i in BASE_IDX[np.arange(NV), np.argmax(BASE_W, 1)]])
+
+
+def split_panels(d, faces, img):
+    """Per face: True for shirt, False for pants. Panels covering the legs are
+    pants, panels over the torso and arms shirt; panels only at the hips go
+    with whichever side their fabric colour matches."""
+    ref = np.array(d['ref_vIdxs'])[:, 0]
+    bone = BODY_GAME_BONE[ref]
+    isl = uv_islands(faces)
+    uv = np.array(d['uvs'][0], dtype=np.float64).reshape(-1, 2)
+    px = np.asarray(img.convert('RGB')).astype(np.float64)
+    h, w, _ = px.shape
+
+    def colour(uvs):
+        c = uv[list(uvs)].mean(0)
+        return px[int(np.clip((1 - c[1]) * (h - 1), 0, h - 1)), int(np.clip(c[0] * (w - 1), 0, w - 1))]
+
+    groups = {}
+    for (vs, uvs, _), k in zip(faces, isl):
+        g = groups.setdefault(k, {'legs': 0, 'torso': 0, 'n': 0, 'col': []})
+        for v in vs:
+            g['legs'] += bone[v] in LEG_BONES
+            g['torso'] += bone[v] in TORSO_BONES
+            g['n'] += 1
+        g['col'].append(colour(uvs))
+    side = {}
+    for k, g in groups.items():
+        if g['legs'] / g['n'] > 0.3:
+            side[k] = False
+        elif g['torso'] / g['n'] > 0.5:
+            side[k] = True
+    known = {v: [np.mean(groups[k]['col'], 0) for k in side if side[k] == v] for v in (True, False)}
+    for k, g in groups.items():
+        if k in side:
+            continue
+        c = np.mean(g['col'], 0)
+        dist = {v: min((np.abs(c - m).sum() for m in known[v]), default=1e9) for v in (True, False)}
+        side[k] = dist[True] <= dist[False]
+    return [side[k] for k in isl]
+
+
+def clean_prints(img, faces, d, keep):
+    """Paint out logos and trim on the kept panels: texels far from their
+    panel's typical colour take that colour."""
+    from PIL import ImageDraw
+    a = np.asarray(img.convert('RGB')).astype(np.float64).copy()
     h, w, _ = a.shape
-    # The print sits on the front panel (upper middle of the shirt region).
-    x0, x1, y0, y1 = int(w * 0.47), int(w * 0.66), int(h * 0.06), int(h * 0.28)
-    region = a[y0:y1, x0:x1]
-    base_col = np.median(region.reshape(-1, 3), axis=0)
-    mask = np.abs(region - base_col).sum(2) > 45
-    m = Image.fromarray((mask * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(5))
-    mask = np.asarray(m) > 0
-    region[mask] = base_col
-    a[y0:y1, x0:x1] = region
+    uv = np.array(d['uvs'][0], dtype=np.float64).reshape(-1, 2)
+    isl = uv_islands(faces)
+    for k in set(i for i, kp in zip(isl, keep) if kp):
+        mask = Image.new('L', (w, h), 0)
+        dr = ImageDraw.Draw(mask)
+        for (vs, uvs, _), i in zip(faces, isl):
+            if i == k:
+                dr.polygon([(uv[u, 0] * w, (1 - uv[u, 1]) * h) for u in uvs], fill=255)
+        m = np.asarray(mask.filter(ImageFilter.MinFilter(3))) > 0
+        if m.sum() < 50:
+            continue
+        med = np.median(a[m], 0)
+        off = (np.abs(a - med).sum(2) > 70) & m
+        off = np.asarray(Image.fromarray((off * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(5))) > 0
+        a[off & m] = med
     return Image.fromarray(a.astype(np.uint8))
 
 
-def build(name, spec):
-    print('building', name)
+def hair_detail(img):
+    """Hair texture as neutral grey with its alpha, so the material colour sets the hair colour."""
+    a = np.asarray(img.convert('RGBA')).astype(np.float64) / 255
+    lum = a[..., :3] @ np.array([0.299, 0.587, 0.114])
+    used = a[..., 3] > 0.5
+    lum = np.clip(lum / max(lum[used].mean(), 1e-3) * 0.62, 0, 1)
+    return Image.fromarray((np.dstack([lum, lum, lum, a[..., 3]]) * 255).astype(np.uint8), 'RGBA')
+
+
+def build(build_id):
+    spec, wardrobe = BUILDS[build_id], WARDROBE[build_id]
+    print('building', build_id)
     V = shaped(spec)
-    rots = rest_pose_rots(V)
-    T = pose_transforms(V, rots)
+    T = pose_transforms(V, rest_pose_rots(V))
     VP = skin(V, BASE_IDX, BASE_W, T)
-    # Joint positions after posing.
+
     def pjoint(n):
-        mh = n
-        i = MH_NAMES.index(mh)
+        i = MH_NAMES.index(n)
         p = mh_parent(i)
-        h = joint(V, mh + '____head')
+        h = joint(V, n + '____head')
         if p < 0:
             return h
         R, t = T[p]
         return R @ h + t
 
-    # Units: decimetres -> metres, feet on the ground, hips over the origin, then exact height.
     heads = {g: pjoint(mh) for g, _, mh in GAME_BONES}
-    proxies = []
-    for key in ['eyebrows', 'hair']:
-        proxies.append((key, load_proxy(spec[key])))
-    proxies.append(('eyes', load_proxy('eyes/HighPolyEyes/HighPolyEyes.json')))
-    proxies.append(('eyelashes', load_proxy('eyelashes/Eyelashes01/Eyelashes01.json')))
-    for c in spec['clothes']:
-        proxies.append((c.get('part') or c['split'], load_proxy(c['proxy'])))
-    fitted = []
-    hide = np.zeros(NV, bool)
-    for key, d in proxies:
-        P = fit_proxy(d, VP)
-        k = d.get('influencesPerVertex', 4)
-        idx = real_idx(np.array(d['skinIndices']).reshape(-1, k))
-        w = np.array(d['skinWeights'], dtype=np.float64).reshape(-1, k)
-        fitted.append((key, d, P, idx, w))
-        if d['metadata'].get('type') == 'Clothes' and key not in ('hair', 'eyebrows', 'eyes', 'eyelashes'):
-            hide |= np.array(d['metadata']['deleteVerts'], bool)
-    allP = [VP] + [f[2] for f in fitted]
-    ymin = min(p[:, 1].min() for p in allP)
+    cache = {}
+
+    def fitted(rel):
+        """A proxy fitted to the posed body: (data, points, MH bone idx, weights)."""
+        if rel not in cache:
+            d = load_proxy(rel)
+            k = d.get('influencesPerVertex', 4)
+            cache[rel] = (d, fit_proxy(d, VP), real_idx(np.array(d['skinIndices']).reshape(-1, k)),
+                          np.array(d['skinWeights'], dtype=np.float64).reshape(-1, k))
+        return cache[rel]
+
+    # Units: decimetres -> metres, feet on the ground, hips over the origin, exact height.
+    ymin = min(VP[:, 1].min(), fitted(wardrobe['shoes'])[1][:, 1].min())
     crown = VP[:, 1].max()
     scale = spec['height_m'] / ((crown - ymin) * 0.1) * 0.1
     origin = np.array([0.0, ymin, heads['hips'][2]])
@@ -634,7 +774,7 @@ def build(name, spec):
     glb = GLB()
     nodes = glb.g['nodes']
     # Skeleton: translation-only joints.
-    for i, (g, parent, _) in enumerate(GAME_BONES):
+    for g, parent, _ in GAME_BONES:
         h = tx(heads[g])
         ph = tx(heads[parent]) if parent else np.zeros(3)
         nodes.append({'name': g, 'translation': (h - ph).tolist()})
@@ -643,122 +783,170 @@ def build(name, spec):
             nodes[GAME_INDEX[parent]].setdefault('children', []).append(i)
     ibm = np.zeros((len(GAME_BONES), 16), np.float32)
     for i, (g, _, _) in enumerate(GAME_BONES):
-        h = tx(heads[g])
         m = np.eye(4)
-        m[:3, 3] = -h
+        m[:3, 3] = -tx(heads[g])
         ibm[i] = m.T.reshape(-1)
-    skin_i = len(glb.g['skins'])
     glb.g['skins'].append({'joints': list(range(len(GAME_BONES))), 'inverseBindMatrices': glb.accessor(ibm, 'MAT4'), 'skeleton': 0})
     root = len(nodes)
-    nodes.append({'name': name, 'children': [0]})
+    nodes.append({'name': build_id, 'children': [0]})
     glb.g['scenes'][0]['nodes'] = [root]
 
-    def add_mesh(label, prim_arrays, material):
-        if len(prim_arrays['index']) == 0:
-            return
-        a = prim_arrays
-        attrs = {
-            'POSITION': glb.accessor(a['position'], 'VEC3', 34962, True),
-            'NORMAL': glb.accessor(a['normal'], 'VEC3', 34962),
-            'TEXCOORD_0': glb.accessor(a['uv'], 'VEC2', 34962),
-            'JOINTS_0': glb.accessor(a['joints'], 'VEC4', 34962),
-            'WEIGHTS_0': glb.accessor(a['weights'], 'VEC4', 34962),
-        }
+    def add_mesh(label, a, material, attrs=None):
+        """Adds a skinned mesh; `attrs` reuses another mesh's vertex accessors. Returns the accessors."""
+        if len(a['index']) == 0:
+            return attrs
+        if attrs is None:
+            # Compact vertex data (KHR_mesh_quantization): byte normals, 16-bit UVs, byte joints and weights.
+            for k in ('extensionsUsed', 'extensionsRequired'):
+                glb.g.setdefault(k, [])
+                if 'KHR_mesh_quantization' not in glb.g[k]:
+                    glb.g[k].append('KHR_mesh_quantization')
+            wq = np.round(a['weights'] * 255).astype(np.int32)
+            wq[:, 0] += 255 - wq.sum(1)
+            attrs = {
+                'POSITION': glb.accessor(a['position'], 'VEC3', 34962, True),
+                'NORMAL': glb.accessor(np.round(a['normal'] * 127).astype(np.int8), 'VEC3', 34962, normalized=True),
+                'TEXCOORD_0': glb.accessor(np.round(np.clip(a['uv'], 0, 1) * 65535).astype(np.uint16), 'VEC2', 34962, normalized=True),
+                'JOINTS_0': glb.accessor(a['joints'].astype(np.uint8), 'VEC4', 34962),
+                'WEIGHTS_0': glb.accessor(np.clip(wq, 0, 255).astype(np.uint8), 'VEC4', 34962, normalized=True),
+            }
         ind = a['index'].astype(np.uint16) if a['index'].max() < 65535 else a['index']
-        prim = {'attributes': attrs, 'indices': glb.accessor(ind, 'SCALAR', 34963), 'material': material}
-        glb.g['meshes'].append({'name': label, 'primitives': [prim]})
-        nodes.append({'name': label, 'mesh': len(glb.g['meshes']) - 1, 'skin': skin_i})
+        glb.g['meshes'].append({'name': label, 'primitives': [{'attributes': attrs, 'indices': glb.accessor(ind, 'SCALAR', 34963), 'material': material}]})
+        nodes.append({'name': label, 'mesh': len(glb.g['meshes']) - 1, 'skin': 0})
         nodes[root]['children'].append(len(nodes) - 1)
+        return attrs
 
     def uv_of(d):
         uv = np.array(d['uvs'][0], dtype=np.float64).reshape(-1, 2)
         uv[:, 1] = 1 - uv[:, 1]
         return uv
 
-    # Body: skin texture (with stubble for Cody), skin hidden under clothes removed.
-    skin_img = Image.open(os.path.join(DATA, spec['skin'])).convert('RGB')
-    sk = np.asarray(skin_img).astype(np.float64) * np.array(spec['skin_tint'])
-    gi, gw = game_weights(BASE_IDX, BASE_W)
+    def material(name, tex, rough, normal=None, alpha=False, double=False):
+        m = {'name': name, 'pbrMetallicRoughness': {'baseColorTexture': {'index': tex}, 'metallicFactor': 0, 'roughnessFactor': rough}}
+        if normal is not None:
+            m['normalTexture'] = {'index': normal}
+        if alpha:
+            m['alphaMode'] = 'MASK'
+            m['alphaCutoff'] = 0.35
+        if double:
+            m['doubleSided'] = True
+        return glb.material(m)
+
+    tex_cache = {}
+
+    def normal_of(d):
+        key = ('n', id(d))
+        if key not in tex_cache:
+            tex_cache[key] = normal_image(d)
+        return tex_cache[key]
+
+    def normal_image(d):
+        n = d['materials'][0].get('mapNormal')
+        if n and os.path.exists(os.path.join(d['_dir'], n)):
+            return glb.webp(Image.open(os.path.join(d['_dir'], n)).convert('RGB'), 85)
+        return None
+
+    def garment_texture(d, shirt_faces=None, clean=False):
+        """Neutral detail texture for a garment, one per proxy; `clean` paints out prints on its shirt panels."""
+        key = ('t', id(d), clean)
+        if key not in tex_cache:
+            img = Image.open(os.path.join(d['_dir'], d['materials'][0]['mapDiffuse']))
+            if clean:
+                img = clean_prints(img, parse_faces(d), d, shirt_faces)
+            tex_cache[key] = glb.webp(detail_map(img, 0.5).convert('RGB'), 85)
+        return tex_cache[key]
+
+    def add_garment(label, d, P, idx, w, keep=None):
+        gi, gw = game_weights(idx, w)
+        add_mesh(label, build_primitive(tx(P), uv_of(d), parse_faces(d), gi, gw, keep), None)
+
+    # Eyes, eyebrows, eyelashes.
+    d, P, idx, w = fitted('eyes/HighPolyEyes/HighPolyEyes.json')
+    gi, gw = game_weights(idx, w)
+    eye_tex = glb.webp(Image.open(os.path.join(d['_dir'], 'textures', wardrobe['eyes'])).convert('RGBA'), 90)
+    add_mesh('eyes', build_primitive(tx(P), uv_of(d), outward(parse_faces(d), P), gi, gw), material('eyes', eye_tex, 0.15, alpha=True))
+    for key, rel, hair_tint in (('eyebrows', wardrobe['eyebrows'], True), ('eyelashes', 'eyelashes/Eyelashes01/Eyelashes01.json', False)):
+        d, P, idx, w = fitted(rel)
+        gi, gw = game_weights(idx, w)
+        img = Image.open(os.path.join(d['_dir'], d['materials'][0]['mapDiffuse']))
+        t = glb.webp(hair_detail(img) if hair_tint else img.convert('RGBA'))
+        add_mesh(key, build_primitive(tx(P), uv_of(d), parse_faces(d), gi, gw), material(key, t, 0.55, alpha=True, double=True))
+
+    # Hair styles: neutral grey, tinted at runtime.
+    for hid, rel in wardrobe['hair'].items():
+        d, P, idx, w = fitted(rel)
+        gi, gw = game_weights(idx, w)
+        t = glb.webp(hair_detail(Image.open(os.path.join(d['_dir'], d['materials'][0]['mapDiffuse']))))
+        add_mesh(f'hair_{hid}', build_primitive(tx(P), uv_of(d), parse_faces(d), gi, gw), material('hair', t, 0.5, alpha=True, double=True))
+
+    # Shoes.
+    d, P, idx, w = fitted(wardrobe['shoes'])
+    gi, gw = game_weights(idx, w)
+    add_mesh('shoes', build_primitive(tx(P), uv_of(d), parse_faces(d), gi, gw), material('shoes', garment_texture(d), 0.6, normal_of(d)))
+    shoe_hide = np.array(d['metadata']['deleteVerts'], bool)
+
+    # Outfits, each with its own body (skin under the clothes removed).
+    gi_b, gw_b = game_weights(BASE_IDX, BASE_W)
     body_faces = [f for f in BASE_FACES if f[2] == BODY_MAT]
-    keep = []
-    for vs, uvs, _ in body_faces:
-        k = not all(hide[v] for v in vs)
-        keep.extend([k] * (2 if len(vs) == 4 else 1))
     buv = BASE_UV.copy()
     buv[:, 1] = 1 - buv[:, 1]
-    body = build_primitive(tx(VP), buv, body_faces, gi, gw, keep)
-    if spec['stubble']:
-        sk = paint_stubble(sk, body)
-    skin_tex = glb.image(png_bytes(Image.fromarray(np.clip(sk, 0, 255).astype(np.uint8)), 'JPEG', quality=88), 'image/jpeg')
-    skin_mat = glb.material({'name': 'skin', 'pbrMetallicRoughness': {'baseColorTexture': {'index': skin_tex}, 'metallicFactor': 0, 'roughnessFactor': 0.62}})
-    add_mesh('body', body, skin_mat)
+    VPt = tx(VP)
+    body_full = None
+    body_tris = []
+    for oid, garments in wardrobe['outfits'].items():
+        hide = shoe_hide.copy()
+        parts = []
+        for rel, role, clean in garments:
+            d, P, idx, w = fitted(rel)
+            hide |= np.array(d['metadata']['deleteVerts'], bool)
+            faces = parse_faces(d)
+            if role in ('split', 'shirt-only'):
+                img = Image.open(os.path.join(d['_dir'], d['materials'][0]['mapDiffuse']))
+                up = split_panels(d, faces, img)
+                tri_up = [u for (vs, _, _), u in zip(faces, up) for _ in range(2 if len(vs) == 4 else 1)]
+                parts.append(('shirt', d, P, idx, w, tri_up, faces, up, clean))
+                if role == 'split':
+                    parts.append(('pants', d, P, idx, w, [not u for u in tri_up], faces, up, clean))
+            else:
+                n = sum(2 if len(vs) == 4 else 1 for vs, _, _ in faces)
+                parts.append(('pants' if role in ('pants', 'overalls') else 'shirt', d, P, idx, w, [True] * n, faces, [True] * len(faces), clean))
+        # Shirts lie over the pants' waistband; overalls lie over the shirt.
+        pants_top = max((P[[v for (vs, _, _), k in zip(f, kf) if k for v in vs]][:, 1].max() for part, d, P, _, _, _, f, kf, _ in parts if part == 'pants'), default=None)
+        roles = [r for _, r, _ in garments]
+        for part, d, P, idx, w, keep, faces, keep_faces, clean in parts:
+            if part == 'shirt' and pants_top is not None and 'overalls' not in roles:
+                P = lift_over(P, faces, pants_top + 0.1, 0.07, keep)
+            if part == 'pants' and 'overalls' in roles:
+                P = lift_over(P, faces, 1e9, 0.12)
+            gi, gw = game_weights(idx, w)
+            t = garment_texture(d, keep_faces, clean)
+            add_mesh(f'{part}_{oid}', build_primitive(tx(P), uv_of(d), faces, gi, gw, keep), material(part, t, 0.85, normal_of(d)))
+        keep = []
+        for vs, uvs, _ in body_faces:
+            k = not all(hide[v] for v in vs)
+            keep.extend([k] * (2 if len(vs) == 4 else 1))
+        if body_full is None:
+            body_full = build_primitive(VPt, buv, body_faces, gi_b, gw_b, tri_map=body_tris)
+            # Skin textures ship as separate images; the model carries the first.
+            body_mat = material('skin', glb.image(skin_jpeg(wardrobe, next(iter(wardrobe['skins'])), body_full), 'image/jpeg'), 0.62)
+            body_attrs = None
+        sub = np.array([t for t, k in zip(body_tris, keep) if k and t is not None], dtype=np.uint32).reshape(-1)
+        body_attrs = add_mesh(f'body_{oid}', {**body_full, 'index': sub}, body_mat, body_attrs)
 
-    # Top of the pants (decimetres): shirts lie over it.
-    pants_top = max((f[2][:, 1].max() for f in fitted if f[0] == 'pants'), default=None)
-    for key, d, P, idx, w in fitted:
-        gi, gw = game_weights(idx, w)
-        faces = parse_faces(d)
-        uv = uv_of(d)
-        mat = d['materials'][0]
-        tex_path = os.path.join(d['_dir'], mat['mapDiffuse'])
-        if key == 'eyes':
-            tex_path = os.path.join(d['_dir'], 'textures', spec['eyes'])
-        img = Image.open(tex_path)
-        norm = mat.get('mapNormal')
-        nidx = None
-        if norm and os.path.exists(os.path.join(d['_dir'], norm)):
-            nimg = Image.open(os.path.join(d['_dir'], norm)).convert('RGB')
-            nidx = glb.image(png_bytes(nimg, 'JPEG', quality=90), 'image/jpeg')
-        # The eyes' outer (cornea) shell maps to clear texels: cut it away.
-        alpha = key in ('hair', 'eyebrows', 'eyelashes', 'eyes')
-        if key in ('shirt_pants', 'shirt', 'pants', 'shoes'):
-            src = recolour_suit(img) if key == 'shirt_pants' else img
-            det = detail_map(src, {'pants': 0.4, 'shirt_pants': 0.5, 'shirt': 0.45}.get(key, 1.0))
-            t = glb.image(png_bytes(det.convert('RGB'), 'JPEG', quality=88), 'image/jpeg')
-        elif alpha:
-            t = glb.image(png_bytes(img.convert('RGBA')), 'image/png')
-        else:
-            t = glb.image(png_bytes(img.convert('RGB'), 'JPEG', quality=90), 'image/jpeg')
-
-        def material(label, extra=None):
-            m = {'name': label, 'pbrMetallicRoughness': {'baseColorTexture': {'index': t}, 'metallicFactor': 0,
-                                                         'roughnessFactor': {'eyes': 0.15, 'hair': 0.55, 'shoes': 0.6}.get(key, 0.85)}}
-            if nidx is not None:
-                m['normalTexture'] = {'index': nidx}
-            if alpha:
-                m['alphaMode'] = 'MASK'
-                m['alphaCutoff'] = 0.35
-                m['doubleSided'] = key != 'eyes'
-            if extra:
-                m.update(extra)
-            return glb.material(m)
-
-        if key == 'shirt_pants':
-            # Split the one-piece outfit into shirt and pants: the shirt's panels
-            # fill the top of its texture (down to 42%), the pants the rest.
-            tris = tri_faces(faces)
-            up = [uv[list(uvs)][:, 1].mean() < 0.42 for _, uvs in tris]
-            pants_y = max(P[list(vs)][:, 1].max() for (vs, _), u in zip(tris, up) if not u)
-            Pt = tx(lift_over(P, faces, pants_y + 0.1, 0.07, up))
-            add_mesh('shirt', build_primitive(Pt, uv, faces, gi, gw, up), material('shirt'))
-            add_mesh('pants', build_primitive(Pt, uv, faces, gi, gw, [not u for u in up]), material('pants'))
-        else:
-            if key == 'eyes':
-                faces = outward(faces, P)
-            if key == 'shirt' and pants_top is not None:
-                P = lift_over(P, faces, pants_top + 0.1, 0.07)
-            add_mesh(key, build_primitive(tx(P), uv, faces, gi, gw), material(key))
-
-    # Fitting data for runtime trims (cap, buckle, accessories).
-    glb.g['scenes'][0]['extras'] = {
-        'height': spec['height_m'],
-        'crown': float(tx(VP)[:, 1].max()),
-        'source': 'MakeHuman 1.1 assets (CC0) via makehuman-data',
-    }
     os.makedirs(OUT, exist_ok=True)
-    out = os.path.join(OUT, f'{name}.glb')
+    for tone in wardrobe['skins']:
+        with open(os.path.join(OUT, f'{build_id}-skin-{tone}.jpg'), 'wb') as f:
+            f.write(skin_jpeg(wardrobe, tone, body_full))
+    out = os.path.join(OUT, f'{build_id}.glb')
     glb.write(out)
     print('  wrote', out, round(os.path.getsize(out) / 1e6, 2), 'MB')
+
+
+def skin_jpeg(wardrobe, tone, body):
+    img = np.asarray(Image.open(os.path.join(DATA, wardrobe['skins'][tone])).convert('RGB')).astype(np.float64)
+    if wardrobe['stubble']:
+        img = paint_stubble(img, body)
+    return png_bytes(Image.fromarray(np.clip(img, 0, 255).astype(np.uint8)), 'JPEG', quality=88)
 
 
 def paint_stubble(sk, body):
@@ -798,6 +986,5 @@ def smooth(a, b, x):
 
 
 if __name__ == '__main__':
-    only = sys.argv[3:] or list(CHARACTERS)
-    for n in only:
-        build(n, CHARACTERS[n])
+    for b in sys.argv[3:] or list(BUILDS):
+        build(b)

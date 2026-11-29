@@ -4,6 +4,7 @@ import type { ScoringMode } from '../core/scoring';
 import type { Difficulty } from '../input/throwControl';
 import type { PitMaterial } from '../physics/physicsWorld';
 import { sanitizeCharacter, type CharacterId } from '../render/characters';
+import type { PitcherLook } from '../render/pitcher';
 import type { Quality } from '../render/textures';
 import { DEFAULT_VENUE, VENUE_IDS, venueOf, type VenueId } from '../render/venues';
 import { OUTFITS } from './cosmetics';
@@ -64,6 +65,8 @@ export interface SaveData {
   seenTutorial: boolean;
   /** Shoes, venues and outfits the player has earned (see unlocks.ts). */
   unlocked: Unlocks;
+  /** Locker-room customisation of each character (checked with playerLook before use). */
+  looks: Partial<Record<CharacterId, PitcherLook>>;
 }
 
 const KEY = 'ringers.save.v1';
@@ -93,6 +96,7 @@ export function defaults(): SaveData {
     tournament: null,
     seenTutorial: false,
     unlocked: defaultUnlocks(),
+    looks: {},
   };
 }
 

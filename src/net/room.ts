@@ -1,4 +1,4 @@
-import type { CharacterId } from '../render/characters';
+import type { PitcherLook } from '../render/pitcher';
 import type { Grip, Loadout } from '../core/equipment';
 import type { MatchConfig } from '../game/match';
 import type { DeliveryError } from '../physics/throwModel';
@@ -33,7 +33,8 @@ export interface Member {
   hand: 1 | -1;
   grip: Grip;
   loadout: Loadout;
-  character?: CharacterId;
+  /** The member's pitcher look (checked with sanitizeLook before use). */
+  look?: PitcherLook;
 }
 
 export interface RoomMatch {

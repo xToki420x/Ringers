@@ -1,19 +1,34 @@
 import { describe, expect, it } from 'vitest';
-import { castLooks, CHARACTERS, sanitizeCharacter } from '../src/render/characters';
+import { castLooks, CHARACTERS, opponentLook, playerLook, sanitizeCharacter } from '../src/render/characters';
 import { buildOfName } from '../src/game/roster';
 
 describe('characters', () => {
-  it('casts opponents by build, never twinning a look', () => {
-    expect(castLooks([{ character: 'cody' }, { build: 'female' }]).map((l) => l.id)).toEqual(['cody', 'sarah']);
-    expect(castLooks([{ character: 'sarah' }, { build: 'male' }]).map((l) => l.id)).toEqual(['sarah', 'cody']);
-    const [a, b] = castLooks([{ character: 'cody' }, { build: 'male' }]);
+  it('casts people in their own looks and computer opponents in theirs', () => {
+    const cody = CHARACTERS.cody.look;
+    const [a, b] = castLooks([{ look: cody, name: 'You', build: 'male' }, { name: 'Darlene Pruitt', build: 'female' }]);
     expect(a.id).toBe('cody');
-    expect(b.build).toBe('male');
-    expect(b.id).not.toBe('cody');
-    const [c, d] = castLooks([{ character: 'sarah' }, { character: 'sarah' }]);
-    expect(c.id).toBe('sarah');
-    expect(d.build).toBe('female');
-    expect(d.id).not.toBe('sarah');
+    expect(b.build).toBe('female');
+    // The same opponent always looks the same; different opponents differ.
+    expect(opponentLook('Darlene Pruitt', 'female')).toEqual(b);
+    expect(opponentLook('Marge Delaney', 'female').id).not.toBe(b.id);
+    // Two people in the same look are told apart.
+    const [c, d] = castLooks([{ look: cody, name: 'A', build: 'male' }, { look: cody, name: 'B', build: 'male' }]);
+    expect(c.id).toBe('cody');
+    expect(d.id).not.toBe('cody');
+    expect(d.build).toBe('male');
+  });
+
+  it('keeps saved looks safe and only in owned outfits', () => {
+    const base = CHARACTERS.sarah.look;
+    const look = playerLook('sarah', { ...base, hair: 'bob', shirt: '#123456', outfit: 'f-sport', skin: 'nope' }, () => true);
+    expect(look.hair).toBe('bob');
+    expect(look.shirt).toBe('#123456');
+    expect(look.skin).toBe(base.skin);
+    expect(look.outfit).toBe('f-sport');
+    expect(playerLook('sarah', { ...base, outfit: 'f-sport' }, () => false).outfit).toBe(base.outfit);
+    // An outfit of the other build is refused.
+    expect(playerLook('sarah', { ...base, outfit: 'm-plaid' }, () => true).outfit).toBe(base.outfit);
+    expect(playerLook('cody', 'garbage', () => true).hair).toBe(CHARACTERS.cody.look.hair);
   });
 
   it('reads builds from first names', () => {

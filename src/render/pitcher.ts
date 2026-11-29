@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import type { Build } from './characterModels';
+import { skinTexture, type Build } from './characterModels';
+import { SKIN_TONES, type SkinTone } from './characters';
+import { textureAnisotropy } from './textures';
 
 /**
  * A pitcher: a character model (see characterModels.ts) dressed in a look's
@@ -18,6 +20,12 @@ export interface PitcherLook {
   id: string;
   /** Which body (model) to wear. */
   build: Build;
+  skin: SkinTone;
+  /** Hair style (a hair_<style> mesh of the model) and its colour. */
+  hair: string;
+  hairColor: string;
+  /** Outfit id (cosmetics.ts) and its garment colours. */
+  outfit: string;
   shirt: string;
   pants: string;
   shoes: string;
@@ -151,7 +159,7 @@ class BindSurface {
 
   constructor(model: THREE.Object3D) {
     model.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) this.meshes.push(new THREE.Mesh((o as THREE.Mesh).geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })));
+      if ((o as THREE.Mesh).isMesh && o.visible) this.meshes.push(new THREE.Mesh((o as THREE.Mesh).geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })));
     });
     for (const m of this.meshes) m.name = '';
   }
@@ -304,6 +312,7 @@ function dress(look: PitcherLook, surf: BindSurface, bones: THREE.Bone[], at: TH
 /** Materials for one pitcher: the look's garment colours and richer surfaces. */
 function material(src: THREE.MeshStandardMaterial, look: PitcherLook): THREE.Material {
   const part = src.name;
+  for (const t of [src.map, src.normalMap]) if (t) t.anisotropy = textureAnisotropy();
   const common = { map: src.map, normalMap: src.normalMap, alphaTest: src.alphaTest, transparent: false, side: src.side };
   switch (part) {
     case 'shirt':
@@ -314,14 +323,22 @@ function material(src: THREE.MeshStandardMaterial, look: PitcherLook): THREE.Mat
       tint.setRGB(Math.min(1, tint.r), Math.min(1, tint.g), Math.min(1, tint.b));
       return new THREE.MeshPhysicalMaterial({ ...common, color: c, roughness: part === 'shoes' ? 0.6 : 0.85, sheen: part === 'shoes' ? 0 : 0.45, sheenRoughness: 0.5, sheenColor: tint });
     }
-    case 'skin':
-      return new THREE.MeshPhysicalMaterial({ ...common, roughness: 0.55, sheen: 0.25, sheenRoughness: 0.4, sheenColor: new THREE.Color(0.9, 0.55, 0.45), specularIntensity: 0.5 });
+    case 'skin': {
+      const tone = SKIN_TONES[look.skin];
+      return new THREE.MeshPhysicalMaterial({
+        ...common, map: skinTexture(look.build, tone.texture), color: new THREE.Color(...tone.tint),
+        roughness: 0.55, sheen: 0.25, sheenRoughness: 0.4, sheenColor: new THREE.Color(0.9, 0.55, 0.45), specularIntensity: 0.5,
+      });
+    }
     case 'eyes':
       return new THREE.MeshPhysicalMaterial({ ...common, roughness: 0.2, clearcoat: 1, clearcoatRoughness: 0.03 });
     case 'hair':
-    case 'eyebrows':
+    case 'eyebrows': {
+      const c = new THREE.Color(look.hairColor).multiplyScalar(part === 'eyebrows' ? 0.75 : 1);
+      return new THREE.MeshPhysicalMaterial({ ...common, color: c, roughness: 0.5, sheen: 0.6, sheenRoughness: 0.35, sheenColor: c.clone().lerp(new THREE.Color(1, 0.95, 0.85), 0.5), side: THREE.DoubleSide });
+    }
     case 'eyelashes':
-      return new THREE.MeshPhysicalMaterial({ ...common, roughness: 0.5, sheen: 0.6, sheenRoughness: 0.35, sheenColor: new THREE.Color(0.55, 0.45, 0.38), side: THREE.DoubleSide });
+      return new THREE.MeshPhysicalMaterial({ ...common, roughness: 0.5, side: THREE.DoubleSide });
     default:
       return src;
   }
@@ -349,14 +366,18 @@ export class Pitcher {
     inst.traverse((o) => {
       const m = o as THREE.SkinnedMesh;
       if (!m.isSkinnedMesh) return;
-      m.geometry.userData.part = m.name;
+      // Wardrobe variants are named <part>_<variant>: wear the look's outfit and hair.
+      const [part, variant] = m.name.split(/_(.*)/s);
+      m.geometry.userData.part = part;
+      m.visible = variant === undefined || variant === (part === 'hair' ? look.hair : look.outfit);
+      if (!m.visible) return;
       m.material = material(m.material as THREE.MeshStandardMaterial, look);
       m.castShadow = true;
       m.receiveShadow = true;
       m.frustumCulled = false;
       meshes.push(m);
     });
-    this.mesh = meshes.find((m) => m.name === 'body') ?? meshes[0];
+    this.mesh = meshes.find((m) => m.geometry.userData.part === 'body') ?? meshes[0];
     const byName = new Map<string, THREE.Bone>();
     inst.traverse((o) => {
       if ((o as THREE.Bone).isBone) byName.set(o.name, o as THREE.Bone);

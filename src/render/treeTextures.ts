@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { hash, type Quality } from './textures';
+import { hash, type Quality, textureAnisotropy } from './textures';
 import type { TreeSpecies } from './trees';
 import { LEAF_ATLAS, SPECIES_COLUMN } from './treeMesh';
 
@@ -248,7 +248,7 @@ function dataTexture(data: Uint8Array, w: number, h: number, srgb: boolean, repe
   t.generateMipmaps = true;
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.magFilter = THREE.LinearFilter;
-  t.anisotropy = 4;
+  t.anisotropy = textureAnisotropy();
   t.needsUpdate = true;
   return t;
 }

@@ -47,7 +47,7 @@ export function canvasTex(c: HTMLCanvasElement | OffscreenCanvas, srgb: boolean,
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(repeat, repeat);
   t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  t.anisotropy = 8;
+  t.anisotropy = detail.anisotropy;
   t.generateMipmaps = true;
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.needsUpdate = true;
@@ -87,7 +87,19 @@ export function normalFromHeight(h: Float32Array, size: number, strength: number
   return c;
 }
 
-export const sizeFor = (q: Quality, high: number) => (q === 'high' ? high : q === 'medium' ? high / 2 : high / 4);
+/** Texture detail for PCs on the top tier: twice the procedural texture resolution and full anisotropic filtering. */
+const detail = { scale: 1, anisotropy: 8 };
+
+/** Called once at start-up, before any texture is built. */
+export function configureTextureDetail(sharp: boolean, maxAnisotropy: number) {
+  detail.scale = sharp ? 2 : 1;
+  detail.anisotropy = sharp ? Math.max(8, maxAnisotropy) : 8;
+}
+
+/** Highest anisotropic filtering in use (for textures built outside this module). */
+export const textureAnisotropy = () => detail.anisotropy;
+
+export const sizeFor = (q: Quality, high: number) => (q === 'high' ? high * detail.scale : q === 'medium' ? high / 2 : high / 4);
 
 export function mix(a: number[], b: number[], t: number) {
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
@@ -208,6 +220,6 @@ export function bannerTexture(lines: string[], bg: string, fg: string, w = 1024,
   });
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = detail.anisotropy;
   return t;
 }
