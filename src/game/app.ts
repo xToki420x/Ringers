@@ -7,7 +7,7 @@ import { ThrowControl, type Gesture } from '../input/throwControl';
 import { PHYSICS_DT, PhysicsWorld, stakeZ, type ContactEvent } from '../physics/physicsWorld';
 import { DEFAULT_ARC, planRelease, ZERO_ERROR, type DeliveryError, type ReleasePlan } from '../physics/throwModel';
 import { baseLook, castLooks, playerLook, sanitizeLook } from '../render/characters';
-import { Pitcher } from '../render/pitcher';
+import { Pitcher, type PitcherLook } from '../render/pitcher';
 import { Stage } from '../render/stage';
 import { VENUES, venueOf, type VenueId } from '../render/venues';
 import { applyShoeLook, createShoeMesh } from '../render/shoeMesh';
@@ -90,7 +90,7 @@ export class App implements UIActions {
   private timeScale = 1;
   private timeScaleTarget = 1;
   private zoom = false;
-  private menuKind: 'orbit' | 'shop' = 'orbit';
+  private menuKind: 'orbit' | 'shop' | 'locker' = 'orbit';
   private decor: THREE.Object3D[] = [];
   private shopShoe: ReturnType<typeof createShoeMesh> | null = null;
   private shopShoeModel = '';
@@ -243,6 +243,23 @@ export class App implements UIActions {
     this.stage.scene.add(this.shopShoe);
   }
 
+  /** The player's pitcher stands by the far pit for the locker room. */
+  previewLook(look: PitcherLook | null) {
+    const p0 = this.stage.pitchers[0];
+    if (!look) {
+      p0.root.visible = false;
+      this.setMenuBackdrop('orbit');
+      return;
+    }
+    const other = this.stage.pitchers[1].look;
+    this.stage.setCast([look, other.id === look.id ? { ...other, id: `${other.id}-2` } : other]);
+    const p = this.stage.pitchers[0];
+    this.stage.pitchers[1].root.visible = false;
+    p.root.visible = true;
+    p.root.position.set(0, 0, stakeZ(1) - 1.4);
+    p.root.rotation.y = Math.PI * 0.94;
+  }
+
   /** Show a venue behind the menus (the venue picker previews its choice). */
   previewVenue(id: VenueId) {
     this.data.quick.venue = id;
@@ -262,7 +279,7 @@ export class App implements UIActions {
     this.stage.env.crowd.cheer(jump);
   }
 
-  setMenuBackdrop(kind: 'orbit' | 'shop') {
+  setMenuBackdrop(kind: 'orbit' | 'shop' | 'locker') {
     this.menuKind = kind;
     if (kind === 'orbit' && this.shopShoe) {
       this.stage.scene.remove(this.shopShoe);
@@ -904,7 +921,7 @@ export class App implements UIActions {
   private updateMenu() {
     // Phones: menus sit below the scene, so lift it. Wide screens: menus sit
     // beside it (title menu on the left, shop panel on the right).
-    const shop = this.menuKind === 'shop';
+    const shop = this.menuKind === 'shop' || this.menuKind === 'locker';
     const W = window.innerWidth;
     const fy = layout.wide ? 0 : shop ? 0.31 : 0.15;
     const fx = !layout.wide ? 0 : shop ? (488 * layout.scale) / (2 * W) : -(460 * layout.scale + 0.06 * W) / (2 * W);
@@ -919,6 +936,13 @@ export class App implements UIActions {
       this.shopShoe.position.y = 0.34 + Math.sin(t * 1.3) * 0.01;
       const z = stakeZ(1);
       this.stage.rig.set({ pos: new THREE.Vector3(0.1, 0.8, z - 2.3), look: new THREE.Vector3(0, 0.34, z - 0.85), fov: 26 }, false, 3);
+    } else if (this.menuKind === 'locker') {
+      const z = stakeZ(1) - 1.4;
+      // Wide screens show the whole pitcher beside the panel; phones the head and shoulders above it.
+      const shot = layout.wide
+        ? { pos: new THREE.Vector3(0.5, 1.45, z - 6.2), look: new THREE.Vector3(0, 1.0, z), fov: 26 }
+        : { pos: new THREE.Vector3(0.35, 1.85, z - 4.8), look: new THREE.Vector3(0, 1.66, z), fov: 26 };
+      this.stage.rig.set(shot, false, 3);
     } else {
       this.stage.rig.set(this.stage.menuShot(performance.now() / 1000), false, 2);
     }

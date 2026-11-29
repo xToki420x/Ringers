@@ -399,6 +399,17 @@ export class Pitcher {
     this.hand = this.hands[1];
   }
 
+  /** Frees this pitcher's own materials and kit (the model's geometry and textures are shared). */
+  dispose() {
+    this.root.removeFromParent();
+    this.root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      for (const mat of Array.isArray(m.material) ? m.material : [m.material]) mat.dispose();
+      if (!(m as THREE.SkinnedMesh).isSkinnedMesh) m.geometry.dispose();
+    });
+  }
+
   setHand(hand: 1 | -1) {
     this.arm = hand === 1 ? 1 : 0;
     this.hand = this.hands[this.arm];

@@ -217,6 +217,16 @@ export class Stage {
     for (const p of this.pitchers ?? []) if (!next.includes(p)) this.scene.remove(p.root);
     for (const p of next) if (!p.root.parent) this.scene.add(p.root);
     this.pitchers = next;
+    // Keep the most recent few looks (Map order is insertion order; refresh the current two).
+    for (const [k, p] of this.pitcherCache) if (next.includes(p)) {
+      this.pitcherCache.delete(k);
+      this.pitcherCache.set(k, p);
+    }
+    while (this.pitcherCache.size > 8) {
+      const [k, p] = this.pitcherCache.entries().next().value!;
+      this.pitcherCache.delete(k);
+      p.dispose();
+    }
   }
 
   setTimeOfDay(t: TimeOfDay) {

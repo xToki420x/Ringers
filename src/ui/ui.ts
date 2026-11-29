@@ -1,3 +1,5 @@
+import type { PitcherLook } from '../render/pitcher';
+import { lockerPanel } from './locker';
 import { CHARACTERS, characterIds, type CharacterId } from '../render/characters';
 import * as THREE from 'three';
 import { COLOR_PRESETS, FINISHES, GRIPS, MODELS, WEIGHTS, hsvToCss, sameLoadout, shoeRatings, shoeTraits, type FinishId, type Grip, type Hsv, type Loadout, type ModelId, type WeightId } from '../core/equipment';
@@ -33,7 +35,9 @@ export interface UIActions {
   quitToMenu(): void;
   toggleZoom(): boolean;
   pause(): void;
-  setMenuBackdrop(kind: 'orbit' | 'shop'): void;
+  setMenuBackdrop(kind: 'orbit' | 'shop' | 'locker'): void;
+  /** Show the player's pitcher in this look behind the locker-room panel (null: back to the menu). */
+  previewLook(look: PitcherLook | null): void;
   previewVenue(id: VenueId): void;
   room: Room | null;
   inviteCode: string;
@@ -197,6 +201,7 @@ export class UI {
           btn('Play Online', icons.users, () => this.online(), 'rooms with friends'),
           btn('Practice', icons.target, () => this.a.startPractice(), 'free pitching'),
           btn('Pro Shop', icons.bag, () => this.shop(), 'models · weights · colors'),
+          btn('Locker Room', icons.users, () => this.locker(), 'look · hair · outfit'),
           btn('Career', icons.chart, () => this.career()),
           h(
             'div',
@@ -421,6 +426,15 @@ export class UI {
     this.mount('shop', h('div', { class: 'screen shop-screen', style: 'background:linear-gradient(180deg,rgba(8,11,16,.5),rgba(8,11,16,0) 18%)' },
       topbar('Pro Shop', () => { this.a.tap('back'); this.a.previewLoadout(null); back(); }),
       panel,
+    ));
+  }
+
+  /** Dress your pitcher. */
+  locker(back: () => void = () => this.title()) {
+    this.a.setMenuBackdrop('locker');
+    this.mount('locker', h('div', { class: 'screen shop-screen', style: 'background:linear-gradient(180deg,rgba(8,11,16,.5),rgba(8,11,16,0) 18%)' },
+      topbar('Locker Room', () => { this.a.tap('back'); this.a.previewLook(null); back(); }),
+      lockerPanel(this.a, (t) => this.toast(t)),
     ));
   }
 
