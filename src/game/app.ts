@@ -671,7 +671,7 @@ export class App implements UIActions {
     this.updateScoreboards();
     const sub = (p: PlayerInfo) => `${GRIPS[p.grip].name} · ${MODELS[p.loadout.model].name}`;
     this.ui.versus([players[0].name, players[1].name], subs ?? [sub(players[0]), sub(players[1])], subtitle);
-    this.commentary.matchStart([players[0].name, players[1].name], VENUES[venueOf(cfg.venue)].name, this.matchOccasion(), cfg.mode === 'cancellation' ? `first to ${cfg.target}` : `${cfg.target} shoes each`);
+    this.commentary.matchStart([players[0].name, players[1].name], VENUES[venueOf(cfg.venue)].name, this.matchOccasion(), cfg.mode === 'cancellation' ? `first to ${cfg.target}` : `${cfg.target} shoes each`, venueOf(cfg.venue));
     this.setPhase('intro');
     // Fly-in over the court.
     const z = stakeZ(this.match.targetEnd);
@@ -1316,12 +1316,14 @@ export class App implements UIActions {
       cheer = Math.max(cheer, 0.8);
     }
     this.ui.callout(big, sub, plain, this.isAiTurnFast() ? 900 : 1600);
-    if (this.match && !r.foul) {
+    if (this.match) {
       const name = this.players![owner].name;
-      if (r.ringer && pairRinger === 2 && this.isSecondOfPair()) this.commentary.shoe(name, 'double');
+      if (r.foul) this.commentary.shoe(name, 'none');
+      else if (r.ringer && pairRinger === 2 && this.isSecondOfPair()) this.commentary.shoe(name, 'double');
       else if (knocked) this.commentary.shoe(name, 'knockoff');
       else if (r.ringer) this.commentary.shoe(name, onTop ? 'ontop' : 'ringer');
       else if (r.leaner) this.commentary.shoe(name, 'leaner');
+      else this.commentary.shoe(name, 'none');
     }
     this.replayable = !this.isAiTurnFast() && !r.foul && (r.ringer || r.leaner || knocked || shoe.stakeHits > 0) && this.recFrames.length > 30;
     if (this.replayable) this.ui.replayButton(() => this.startReplay());
