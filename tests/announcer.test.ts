@@ -1,3 +1,4 @@
+import { readdirSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Announcer, browserSpeech, Commentary, delivery, recordedTakes, spokenVenue, voiceScore, type ClipPlayer, type Part, type SpeechEngine } from '../src/audio/announcer';
 import { SCRIPT } from '../src/audio/announcerScript';
@@ -109,6 +110,21 @@ describe('announcer', () => {
     expect(spokenVenue('City Park')).toBe('City Park');
   });
 
+  it('installs every recording as a take of a script line', () => {
+    const files = readdirSync('src/assets/announcer').filter((f) => /\.(mp3|m4a|wav|ogg|aac)$/.test(f));
+    expect(files.length).toBeGreaterThan(0);
+    for (const f of files) {
+      const m = /^([a-z-]+?)-(\d+)\.\w+$/.exec(f);
+      expect(m, f).not.toBeNull();
+      const cue = SCRIPT[m![1] as keyof typeof SCRIPT];
+      expect(cue, f).toBeDefined();
+      expect(Number(m![2]), f).toBeLessThanOrEqual(cue.lines.length);
+    }
+    // Installed with the game: every cue the commentary uses for its biggest moments.
+    const takes = recordedTakes(Object.fromEntries(files.map((f) => [`x/${f}`, f])));
+    for (const cue of ['intro', 'ringer', 'double', 'win', 'loss', 'tierwon', 'worldchamp']) expect(takes.has(cue), cue).toBe(true);
+  });
+
   it('has a script with notes and lines for every cue', () => {
     for (const [id, cue] of Object.entries(SCRIPT)) {
       expect(id).toMatch(/^[a-z]+(-[a-z]+)*$/);
@@ -159,6 +175,18 @@ describe('commentary', () => {
     new Commentary(a, () => 0).matchStart(['You', 'Earl Gentry'], 'Boardwalk', '', 'first to 21', 'beach');
     expect(played).toEqual([['beach.mp3', 'intro.mp3']]);
     expect(captions[0]).toBe(`${SCRIPT['venue-beach'].lines[0]} ${SCRIPT.intro.lines[0]}`);
+  });
+
+  it('now and then opens with the joke intro, on its own', () => {
+    const played: string[][] = [];
+    const clips: ClipPlayer = { play: (u) => played.push(u), cancel: () => {} };
+    let r = 0;
+    const a = new Announcer(null, () => 0, recordedTakes({ 'a/venue-beach-1.mp3': 'beach.mp3', 'a/intro-1.mp3': 'intro.mp3', 'a/intro-funny-1.mp3': 'funny.mp3' }), clips, () => 0);
+    new Commentary(a, () => r).matchStart(['You', 'Earl Gentry'], 'Boardwalk', '', 'first to 21', 'beach');
+    a.stop();
+    r = 0.9;
+    new Commentary(a, () => r).matchStart(['You', 'Earl Gentry'], 'Boardwalk', '', 'first to 21', 'beach');
+    expect(played).toEqual([['beach.mp3', 'intro.mp3'], ['funny.mp3']]);
   });
 
   it('calls a comeback, then match point, then the result', () => {

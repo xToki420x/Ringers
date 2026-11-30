@@ -1,5 +1,6 @@
 import type { Match } from '../game/match';
 import { SCRIPT, type CueId } from './announcerScript';
+import { sfx } from './sfx';
 
 /**
  * The match announcer. Recorded takes of the announcer script
@@ -36,6 +37,10 @@ export interface SpeechEngine {
 export interface ClipPlayer {
   play(urls: string[], volume: number): void;
   cancel(): void;
+  /** Start fetching and decoding these takes so they play the moment they are called. */
+  preload?(urls: string[]): void;
+  /** How long these takes run back to back, in seconds, once they are loaded. */
+  length?(urls: string[]): number | null;
 }
 
 /** Score an installed voice for announcing: clear English, ideally a natural-sounding one. */
@@ -133,7 +138,12 @@ export function recordedTakes(files: Record<string, string> = RECORDINGS): Map<s
   return takes;
 }
 
-/** Plays takes through an audio element, one after another. Never throws. */
+/** Silence between takes played back to back (venue line, then the intro). */
+const TAKE_GAP = 0.2;
+/** A call that would start later than this after it was made is dropped: the moment has passed. */
+const MAX_LATE = 1.5;
+
+/** Plays takes through an audio element, one after another (no WebAudio). Never throws. */
 export function audioClips(): ClipPlayer | null {
   if (typeof Audio === 'undefined') return null;
   let el: HTMLAudioElement | null = null;
@@ -164,6 +174,88 @@ export function audioClips(): ClipPlayer | null {
   };
 }
 
+/**
+ * Plays takes through the game's audio graph: decoded once, so calls land
+ * the instant a shoe does, under the game's volume (which iOS does not allow
+ * an audio element), with the crowd dipped underneath. Falls back to an
+ * audio element until the game's audio has started. Never throws.
+ */
+export function gameClips(): ClipPlayer | null {
+  const fallback = audioClips();
+  if (typeof fetch === 'undefined') return fallback;
+  const buffers = new Map<string, AudioBuffer>();
+  const loading = new Map<string, Promise<AudioBuffer | null>>();
+  let sources: AudioBufferSourceNode[] = [];
+  let calls = 0;
+  const load = (ctx: AudioContext, url: string) => {
+    let p = loading.get(url);
+    if (!p) {
+      p = fetch(url)
+        .then((r) => r.arrayBuffer())
+        .then((b) => ctx.decodeAudioData(b))
+        .then((buf) => (buffers.set(url, buf), buf))
+        .catch(() => (loading.delete(url), null));
+      loading.set(url, p);
+    }
+    return p;
+  };
+  const player: ClipPlayer = {
+    preload(urls) {
+      const out = sfx.voiceOut();
+      if (out) for (const u of urls) void load(out.ctx, u);
+    },
+    length(urls) {
+      let t = -TAKE_GAP;
+      for (const u of urls) {
+        const b = buffers.get(u);
+        if (!b) return null;
+        t += b.duration + TAKE_GAP;
+      }
+      return t;
+    },
+    play(urls, volume) {
+      const out = sfx.voiceOut();
+      if (!out) return fallback?.play(urls, volume);
+      player.cancel();
+      const call = calls;
+      const asked = out.ctx.currentTime;
+      void Promise.all(urls.map((u) => load(out.ctx, u))).then((bufs) => {
+        try {
+          if (call !== calls) return;
+          if (bufs.some((b) => !b)) return fallback?.play(urls, volume);
+          const start = out.ctx.currentTime + 0.02;
+          if (start - asked > MAX_LATE) return;
+          let t = start;
+          for (const b of bufs as AudioBuffer[]) {
+            const src = out.ctx.createBufferSource();
+            src.buffer = b;
+            src.connect(out.bus);
+            src.start(t);
+            sources.push(src);
+            t += b.duration + TAKE_GAP;
+          }
+          sfx.duck(start, t - TAKE_GAP - start);
+        } catch {
+          /* ignore: the caption still shows */
+        }
+      });
+    },
+    cancel() {
+      calls++;
+      for (const src of sources) {
+        try {
+          src.stop();
+        } catch {
+          /* already stopped */
+        }
+      }
+      sources = [];
+      fallback?.cancel();
+    },
+  };
+  return player;
+}
+
 /** Roughly how long a line takes to say, in seconds. */
 const speakTime = (text: string) => 0.45 + text.length * 0.062;
 
@@ -185,7 +277,7 @@ export class Announcer {
     private readonly speech: SpeechEngine | null = browserSpeech(),
     private readonly clock: () => number = () => performance.now() / 1000,
     private readonly takes: Map<string, { url: string; text: string }[]> = recordedTakes(),
-    private readonly clips: ClipPlayer | null = audioClips(),
+    private readonly clips: ClipPlayer | null = gameClips(),
     private readonly rng: () => number = Math.random,
   ) {}
 
@@ -197,6 +289,12 @@ export class Announcer {
   /** Whether recordings are installed for every one of these cues. */
   recorded(cues: string[]): boolean {
     return !!this.clips && cues.length > 0 && cues.every((c) => this.takes.has(c));
+  }
+
+  /** Get every installed take ready to play (once the game's audio has started). */
+  preload() {
+    if (!this.enabled) return;
+    this.clips?.preload?.([...this.takes.values()].flat().map((t) => t.url));
   }
 
   /** A take of a cue, never the same one twice running. */
@@ -222,7 +320,7 @@ export class Announcer {
     const recorded = this.recorded(cues);
     const takes = recorded ? cues.map((c) => this.take(c)) : [];
     const text = recorded ? takes.map((t) => t.text).join(' ') : textOf(line);
-    const dur = speakTime(text);
+    const dur = (recorded && this.clips!.length?.(takes.map((t) => t.url))) || speakTime(text);
     this.busyUntil = now + dur;
     this.quietUntil = now + dur + 3;
     this.speakingPriority = priority;
@@ -330,7 +428,9 @@ export class Commentary {
           () => [{ t: 'What a day for horseshoes!', e: 0.85 }, { t: `${p.N} and ${q.n} at ${venue}, ${goal}. Here we go!`, e: 0.65 }],
         ];
     const venueCue = `venue-${venueId}`;
-    const cues = this.a.recorded([venueCue, 'intro']) ? [venueCue, 'intro'] : ['intro'];
+    this.a.preload();
+    // Now and then, the announcer who has had a few (and so skips the venue).
+    const cues = this.a.recorded(['intro-funny']) && this.rng() > 0.85 ? ['intro-funny'] : this.a.recorded([venueCue, 'intro']) ? [venueCue, 'intro'] : ['intro'];
     this.a.say(this.pick(occasion ? 'intro-event' : 'intro', lines), 3, cues);
   }
 

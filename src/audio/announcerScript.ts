@@ -20,15 +20,20 @@ export const SCRIPT = {
       "Ladies and gentlemen, it's time to pitch some shoes!",
       'Welcome, folks! What a day for horseshoes!',
       "Here we go — let's see some ringers!",
+      "Welcome, everybody! Let's see who's gonna throw the first ringer!",
     ],
   },
-  'venue-backyard': { note: 'Friendly, fun.', lines: ['Live from the backyard!'] },
+  'intro-funny': {
+    note: 'A rare joke opener, played on its own now and then.',
+    lines: ["Hello folks! Can't really tell you where we are today, 'cause I've been drinking too much!"],
+  },
+  'venue-backyard': { note: 'Friendly, fun.', lines: ['And here we are, live from the backyard!'] },
   'venue-park': { note: 'Friendly.', lines: ['Welcome to City Park!'] },
-  'venue-lakeside': { note: 'Relaxed but excited.', lines: ['Welcome to Lakeside Pines!'] },
+  'venue-lakeside': { note: 'Relaxed but excited.', lines: ['Live at Lakeside Pines!'] },
   'venue-fairgrounds': { note: 'County-fair showman.', lines: ['Welcome to the County Fairgrounds!'] },
   'venue-beach': { note: 'Sunny, upbeat.', lines: ['Live from the Boardwalk!'] },
-  'venue-ranch': { note: 'Big and open.', lines: ['Welcome out to the High Desert Ranch!'] },
-  'venue-championship': { note: 'Arena announcer, huge.', lines: ['Welcome to the Championship Grounds!'] },
+  'venue-ranch': { note: 'Big and open.', lines: ['Welcome to the High Desert Ranch!'] },
+  'venue-championship': { note: 'Arena announcer, huge.', lines: ['Here we are! Welcome to the Championship Grounds!'] },
   'ringer': {
     note: 'Punchy and loud — the crowd just jumped up.',
     lines: ['Ringer!', "Clang! That's a ringer!", 'Right around the iron!', 'Dead center!', 'Money! Right on the stake!', 'Oh, what a shoe!'],
@@ -66,7 +71,7 @@ export const SCRIPT = {
   'lastinning': { note: 'Urgent.', lines: ['Final inning — here we go!', "Last inning! It's now or never!"] },
   'win': {
     note: 'Celebrate the player winning — huge.',
-    lines: ["That's the ballgame! What a win!", "And it's over! What a performance!", 'Victory! Take a bow!'],
+    lines: ["And it's over! What a performance!", 'Victory! Take a bow!', "That's the ballgame! What a win!"],
   },
   'loss': {
     note: 'Sympathetic, still upbeat.',

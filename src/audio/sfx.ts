@@ -1,5 +1,6 @@
 /**
- * All game audio is synthesised with WebAudio — no sample files.
+ * Game sound effects are synthesised with WebAudio — no sample files (the
+ * announcer's recorded lines play through voiceOut()).
  *  - Stake clang: modal synthesis of a struck steel rod (inharmonic partials
  *    with individual decays), brightness and level scale with impact speed;
  *    softer shoes damp the high partials.
@@ -17,6 +18,9 @@ export class Sfx {
   private master!: GainNode;
   private sfxBus!: GainNode;
   private ambBus!: GainNode;
+  /** Effects, crowd and ambience together: dipped under the announcer. */
+  private bed!: GainNode;
+  private voiceBus!: GainNode;
   private noise!: AudioBuffer;
   private reverb!: ConvolverNode;
   private ambientStarted = false;
@@ -46,11 +50,15 @@ export class Sfx {
     this.reverb.buffer = this.impulse(1.6, 2.6);
     const wet = ctx.createGain();
     wet.gain.value = 0.18;
-    this.sfxBus.connect(this.master);
+    this.bed = ctx.createGain();
+    this.bed.connect(this.master);
+    this.voiceBus = ctx.createGain();
+    this.voiceBus.connect(this.master);
+    this.sfxBus.connect(this.bed);
     this.sfxBus.connect(this.reverb);
     this.reverb.connect(wet);
-    wet.connect(this.master);
-    this.ambBus.connect(this.master);
+    wet.connect(this.bed);
+    this.ambBus.connect(this.bed);
     const len = ctx.sampleRate * 2;
     this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
     const d = this.noise.getChannelData(0);
@@ -61,6 +69,20 @@ export class Sfx {
   setVolume(v: number) {
     this.volume = v;
     if (this.ctx) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.05);
+  }
+
+  /** Where the announcer's recordings play (beside the effects, under the master volume), or null before unlock. */
+  voiceOut(): { ctx: AudioContext; bus: AudioNode } | null {
+    return this.ctx ? { ctx: this.ctx, bus: this.voiceBus } : null;
+  }
+
+  /** Dip the effects, crowd and ambience while the announcer talks, from `at` for `seconds` (context time). */
+  duck(at: number, seconds: number) {
+    if (!this.ctx) return;
+    const g = this.bed.gain;
+    g.cancelScheduledValues(at);
+    g.setTargetAtTime(0.5, at, 0.05);
+    g.setTargetAtTime(1, at + seconds, 0.3);
   }
 
   suspend() {
